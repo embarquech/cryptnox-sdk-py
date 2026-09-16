@@ -279,8 +279,18 @@ class Connection(ContextDecorator):
     def _encrypt(self, apdu: List[int], data: bytes,
                  receive_long: bool) -> Tuple[List[int], Union[int, bytes]]:
         padded = pad_data(data)
-        data_enc = aes_encrypt(self._aes_key, self._iv, padded)
-        data_length = len(padded) + 16
+        padded_length = len(padded)
+        try:
+            data_enc = aes_encrypt(self._aes_key, self._iv, padded)
+        finally:
+            # `padded` is the last cleartext copy of the payload the SDK holds;
+            # on PIN-bearing commands it carries the PIN. Zero it in place as
+            # soon as the ciphertext exists — and also on error, hence the
+            # `finally`. Wiping here is what makes the card-layer wipes worth
+            # anything: without it the transport re-creates the cleartext and
+            # hands it to the GC. `pad_data` returns a bytearray for this.
+            padded[:] = bytes(padded_length)
+        data_length = padded_length + 16
 
         if receive_long or data_length >= 256:
             cmdh = apdu + [0, data_length >> 8, data_length & 0xFF]
