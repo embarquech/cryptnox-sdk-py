@@ -224,6 +224,13 @@ class Connection(ContextDecorator):
 
     @staticmethod
     def _check_response_code(code1: int, code2: int) -> None:
+        # Feature 010: a duress wipe code was entered at a PIN prompt (VERIFY_PIN
+        # or a SIGN inline PIN) and the card erased itself. Dedicated SW 0x6F03 --
+        # mapped centrally so every command surfaces it as WipeException, letting
+        # the host learn the card is now blank instead of failing on a dead channel.
+        if code1 == 0x6F and code2 == 0x03:
+            raise exceptions.WipeException("The card was erased by a wipe code")
+
         if code1 == 0x69 and code2 == 0x82:
             raise exceptions.ConnectionException("Error in secure channel communication. "
                                                  "Check pairing_key.")

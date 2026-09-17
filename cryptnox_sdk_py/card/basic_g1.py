@@ -46,6 +46,8 @@ class Basic(base.Base):
     _PIN_AUTH_FLAG = int("00010000", 2)
     _PINLESS_FLAG = int("00001000", 2)
     _EXTENDED_PUBLIC_KEY = int("00000100", 2)
+    _WIPE_CODE_FLAG = int("00000001", 2)   # feature 010: duress wipe code set (bit 0)
+    _RESET_DISABLED_FLAG = int("10000000", 2)  # bit 7: reset permanently disabled
 
     # SIGN command (docs.cryptnox.com v2.0): P2 selects the signing scheme.
     _SIGN_P2_ECDSA = 0x00
@@ -412,6 +414,13 @@ class Basic(base.Base):
     def pinless_enabled(self) -> bool:
         return bool(self._data[1] & Basic._PINLESS_FLAG)
 
+    @property
+    def wipe_code_enabled(self) -> bool:
+        """Feature 010: whether a duress wipe code is set (SELECT status bit 0).
+        Entering it at the PIN prompt (VERIFY_PIN, or a SIGN inline PIN) erases the
+        card. Symmetric with pin_authentication / pinless_enabled."""
+        return bool(self._data[1] & Basic._WIPE_CODE_FLAG)
+
     def reset(self, puk: str) -> None:
         puk = self.valid_puk(puk)
 
@@ -443,6 +452,77 @@ class Basic(base.Base):
             raise
 
         self._data[1] |= Basic._PIN_AUTH_FLAG
+
+    def set_wipe_code(self, wipe_code: str, pin: str, puk: str) -> None:
+        """
+        Set or change the duress wipe code (feature 010).
+
+        A wipe code looks exactly like a PIN (4-9 digits) but, entered at the PIN
+        prompt (``verify_pin`` or a ``SIGN`` inline PIN), it erases the card
+        instead of unlocking it. Both the PUK and the current PIN authorise the
+        change. The card must be seeded, PIN authentication enabled, and reset not
+        permanently disabled. The wipe code must differ from the PIN.
+
+        :param str wipe_code: New wipe code, 4-9 numeric digits
+        :param str pin: Current PIN code
+        :param str puk: PUK code
+
+        :raises PukException: PUK is invalid
+        :raises PinException: PIN is invalid
+        :raises DataValidationException: Bad format, wipe code equal to the PIN, or
+            the card is not in a state that allows arming a wipe code
+        """
+        puk = self.valid_puk(puk)
+        pin = self.valid_pin(pin)
+        wipe_code = self.valid_pin(wipe_code, "wipe code")
+        # The wipe-code-equals-PIN rule is a security check enforced ON-CARD
+        # (SET_WIPECODE answers 6985). We deliberately do NOT pre-empt it here so
+        # the real boundary is the card, not the host.
+        self._send_wipe_code(0x01, puk.encode("ascii") + pin.encode("ascii")
+                             + wipe_code.encode("ascii"))
+        self._data[1] |= Basic._WIPE_CODE_FLAG
+
+    def remove_wipe_code(self, pin: str, puk: str) -> None:
+        """
+        Remove the duress wipe code (feature 010). Requires the PUK and PIN.
+
+        :param str pin: Current PIN code
+        :param str puk: PUK code
+
+        :raises PukException: PUK is invalid
+        :raises PinException: PIN is invalid
+        """
+        puk = self.valid_puk(puk)
+        pin = self.valid_pin(pin)
+        self._send_wipe_code(0x00, puk.encode("ascii") + pin.encode("ascii"))
+        self._data[1] &= (~Basic._WIPE_CODE_FLAG) & 0xFF
+
+    def _send_wipe_code(self, p1: int, body: bytes) -> None:
+        """Send SET_WIPECODE (INS 0x23) and map card errors to clear exceptions.
+
+        A wrong PUK -> PukException, a wrong PIN -> PinException (raised by the
+        connection layer). The card answers 6985 for three different states, so we
+        do NOT pre-check anything (the wipe-code-equals-PIN rule stays enforced
+        on-card): we only disambiguate 6985 *after the fact* using the SELECT
+        status we already hold, to produce a clear message."""
+        try:
+            self.connection.send_encrypted([0x80, 0x23, p1, 0x00], body)
+        except exceptions.PinAuthenticationException as error:
+            if not self._data[1] & Basic._SEED_FLAG:
+                raise exceptions.SeedException("There is no seed on the card") from error
+            if p1 == 0x01 and self._data[1] & Basic._RESET_DISABLED_FLAG:
+                raise exceptions.DataValidationException(
+                    "Reset is permanently disabled on this card; a wipe code cannot be armed."
+                ) from error
+            raise exceptions.DataValidationException(
+                "The wipe code must be different from the PIN."
+            ) from error
+        except exceptions.GenericException as error:
+            if error.status[0] == 0x69 and error.status[1] == 0x86:
+                raise exceptions.DataValidationException(
+                    "PIN authentication is disabled; a wipe code cannot be used."
+                ) from error
+            raise
 
     def set_pinless_path(self, path: str, puk: str) -> None:
         """
@@ -734,10 +814,20 @@ class Basic(base.Base):
                                           "again.") from sc_error
             raise exceptions.PinBlockedException() from error
         except exceptions.GenericException as error:
-            if error.status == 0x6700:
-                raise exceptions.DataValidationException("Incorrect length")
-            if error.status == 0x6986:
-                raise exceptions.DataValidationException("PIN authentication disabled")
+            # error.status is bytes (e.g. b"\x69\x86"), so compare byte-wise --
+            # the previous `error.status == 0x6986` compared bytes to an int and
+            # was ALWAYS False, silently swallowing 6986 and returning None (a
+            # fake success). That is why entering a wipe code (card answers 6986,
+            # then the channel is dead) surfaced later as "Bad MAC" instead of a
+            # clean error here.
+            if error.status[0] == 0x67 and error.status[1] == 0x00:
+                raise exceptions.DataValidationException("Incorrect length") from error
+            if error.status[0] == 0x69 and error.status[1] == 0x86:
+                # PIN authentication is disabled. (A duress wipe is a distinct
+                # SW 0x6F03, surfaced centrally as WipeException, so 6986 here
+                # unambiguously means PIN auth off.)
+                raise exceptions.DataValidationException("PIN authentication disabled") from error
+            raise
 
         if not self.open:
             self.auth_type = base.AuthType.PIN

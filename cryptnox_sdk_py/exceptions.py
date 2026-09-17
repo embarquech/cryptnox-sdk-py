@@ -79,6 +79,13 @@ class SeedException(CryptnoxException):
     """Keys weren't found on the card."""
 
 
+class WipeException(CryptnoxException):
+    """A duress wipe code was entered at the PIN prompt and erased the card
+    (feature 010). The card is now uninitialized (blank) and must be
+    re-initialized before it can be used again. Raised by ``verify_pin`` so the
+    host learns the card was wiped instead of failing later on a dead channel."""
+
+
 class KeyGenerationException(CryptnoxException):
     """Error in key generation."""
 
