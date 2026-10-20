@@ -19,7 +19,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from . import base
 from .custom_bits import CustomBits
 from .user_data import UserData
-from .. import exceptions
+from .. import exceptions, musig2
 from .. import secure_pin
 from ..binary_utils import path_to_bytes, binary_to_list
 from ..cryptos import encode_pubkey
@@ -53,6 +53,12 @@ class Basic(base.Base):
     _SIGN_P2_EDDSA = 0x03
     _DER_SEQUENCE_TAG = 0x30           # first byte of a DER-encoded ECDSA signature
     _ED25519_SIGNATURE_LENGTH = 64     # raw R|S EdDSA signature
+
+    # MuSig2 (applet 2.0): nonce generation and the two-step partial sign.
+    _INS_MUSIG2_NONCE_GEN = 0xC7
+    _INS_MUSIG2_SIGN = 0xC8
+    _MUSIG2_P1_LOAD_COSIGNER = 0x01
+    _MUSIG2_P1_PARTIAL_SIGN = 0x02
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -449,6 +455,55 @@ class Basic(base.Base):
             raise
 
         self._data[1] |= Basic._PIN_AUTH_FLAG
+
+    def musig2_nonce_gen(self) -> Tuple[bytes, bytes]:
+        """
+        Generate this card's MuSig2 nonce pair for the next partial signature.
+
+        The secret nonces stay on the card (in non-volatile memory, so the card can be
+        removed and re-inserted before signing) and are consumed by
+        :meth:`musig2_partial_sign`.
+
+        :return: (R1, R2), 33-byte compressed public nonces
+        :raises AppletVersionException: The applet is older than 2.0
+        """
+        self._check_musig2_applet()
+        response = self.connection.send_encrypted([0x00, Basic._INS_MUSIG2_NONCE_GEN, 0x00, 0x00], b"")
+        if len(response) < 66:
+            raise exceptions.DataException(f"Unexpected MuSig2 nonce response length: {len(response)}")
+        return bytes(response[:33]), bytes(response[33:66])
+
+    def musig2_partial_sign(self, pubkeys, agg_r1: bytes, agg_r2: bytes, msg: bytes) -> bytes:
+        """
+        Load every signer's key into the card and produce its MuSig2 partial signature.
+
+        :param pubkeys: All signers' public keys (this card's included), any order
+        :param bytes agg_r1: Aggregate R1 from :func:`cryptnox_sdk_py.musig2.nonce_agg`
+        :param bytes agg_r2: Aggregate R2 from :func:`cryptnox_sdk_py.musig2.nonce_agg`
+        :param bytes msg: 32-byte message to sign
+        :return: 32-byte partial signature
+        :raises AppletVersionException: The applet is older than 2.0
+        :raises DataValidationException: Bad message or nonce length
+        """
+        self._check_musig2_applet()
+        if len(msg) != 32:
+            raise exceptions.DataValidationException("The MuSig2 message must be 32 bytes")
+        if len(agg_r1) != 65 or len(agg_r2) != 65:
+            raise exceptions.DataValidationException("Aggregate nonces must be 65-byte uncompressed points")
+
+        keys = musig2.sort_keys(pubkeys)
+        for key in keys:
+            self.connection.send_encrypted(
+                [0x00, Basic._INS_MUSIG2_SIGN, Basic._MUSIG2_P1_LOAD_COSIGNER, 0x00], key)
+        data = agg_r1 + agg_r2 + musig2.key_agg(keys) + msg
+        return bytes(self.connection.send_encrypted(
+            [0x00, Basic._INS_MUSIG2_SIGN, Basic._MUSIG2_P1_PARTIAL_SIGN, 0x00], data))
+
+    def _check_musig2_applet(self) -> None:
+        if not self.applet_version or self.applet_version[0] < 2:
+            version = ".".join(map(str, self.applet_version)) if self.applet_version else "unknown"
+            raise exceptions.AppletVersionException(
+                f"MuSig2 requires applet v2.0 or later, but the card reports v{version}")
 
     def set_pinless_path(self, path: str, puk: str) -> None:
         """
