@@ -209,7 +209,7 @@ class Base(metaclass=abc.ABCMeta):
         """
 
     @abc.abstractmethod
-    def dual_seed_public_key(self, pin: secure_pin.Pin = "") -> bytes:
+    def dual_seed_public_key(self, pin: secure_pin.Pin = "", restart: bool = False) -> bytes:
         """
         Get the public key from the card for dual initialization of the cards
 
@@ -217,15 +217,18 @@ class Base(metaclass=abc.ABCMeta):
             - PIN code or challenge-response validated
 
         :param pin: PIN code of card if it was opened with a PIN check
+        :param bool restart: Force a fresh ephemeral key (applet 2.1.0+). Never use it once
+                             the other card has loaded the previous key, the seeds would diverge.
 
         :return: Public key and signature that can be sent into the other card
         :rtype: bytes
 
         :raises DataException: The received data is invalid
+        :raises AppletVersionException: restart requested on a pre-2.1.0 applet
         """
 
     @abc.abstractmethod
-    def dual_seed_load(self, data: bytes, pin: secure_pin.Pin = "") -> None:
+    def dual_seed_load(self, data: bytes, pin: secure_pin.Pin = "", host_entropy: Optional[bytes] = None) -> None:
         """
         Load public key and signature from the other card into the card to generate same seed.
 
@@ -234,6 +237,13 @@ class Base(metaclass=abc.ABCMeta):
 
         :param pin: PIN code of card if it was opened with a PIN check
         :param bytes data: Public key and signature of public key from the other card
+        :param bytes host_entropy: 32 bytes mixed into the seed (applet 2.1.0+). The same value
+                                   must be loaded into both cards.
+
+        :raises KeyAlreadyGenerated: The card already has a seed (also returned when retrying
+                                     after a lost response that did commit)
+        :raises AppletVersionException: host_entropy given on a pre-2.1.0 applet
+        :raises DataValidationException: host_entropy is not 32 bytes
         """
 
     @property
