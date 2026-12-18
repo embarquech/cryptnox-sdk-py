@@ -748,7 +748,7 @@ class Base(metaclass=abc.ABCMeta):
 
     @abc.abstractmethod
     def user_key_add(self, slot: SlotIndex, data_info: str, public_key: bytes, puk_code: str,
-                     cred_id: bytes = b"") -> None:
+                     cred_id: bytes = b"", *, rp_id_hash: bytes = b"") -> None:
         """
         Add user public key into the card for user authentication
 
@@ -761,6 +761,8 @@ class Base(metaclass=abc.ABCMeta):
         :param str puk_code: PUK code of the card
         :param cred_id: Cred id. Used for FIDO2 authentication
         :type cred_id: bytes, optional
+        :param bytes rp_id_hash: For slot 3 (FIDO), ``SHA-256(rpId)`` (32 bytes) stored on-card
+                                 (BasicG2 rc.12+). Ignored for other slots.
 
         :raises DataValidationException: Invalid input data
         """
@@ -850,6 +852,39 @@ class Base(metaclass=abc.ABCMeta):
         :rtype: bool
 
         :raises DataValidationException: invalid input data
+        """
+
+    @abc.abstractmethod
+    def user_key_fido_challenge_response_open(
+        self,
+        slot: SlotIndex,
+        authenticator_data: bytes,
+        client_data_json: bytes,
+        signature: bytes,
+    ) -> bool:
+        """
+        FIDO slot-3 general-auth via a WebAuthn assertion (CHECK USER KEY P1=0x02).
+
+        Fetch a nonce first; the external authenticator's ``clientDataJSON.challenge`` must be
+        :func:`~cryptnox_sdk_py.fido_webauthn.fido_webauthn_challenge_b64url` with
+        :data:`~cryptnox_sdk_py.fido_webauthn.FIDO_GENERAL_AUTH_TX_HASH`.
+        """
+
+    @abc.abstractmethod
+    def user_key_fido_signature_open(
+        self,
+        slot: SlotIndex,
+        tx_hash: bytes,
+        authenticator_data: bytes,
+        client_data_json: bytes,
+        signature: bytes,
+    ) -> bool:
+        """
+        FIDO slot-3 sign-auth via a WebAuthn assertion (CHECK USER KEY P1=0x00, P2=0x00).
+
+        The authenticator challenge must be
+        :func:`~cryptnox_sdk_py.fido_webauthn.fido_webauthn_challenge_b64url` bound to
+        ``tx_hash`` and a fresh nonce from :func:`user_key_challenge_response_nonce`.
         """
 
     @property
