@@ -5,12 +5,12 @@ This is a library for communicating with Cryptnox cards
 See the README.md for API details and general information.
 """
 from .card.base import Base as Card
-from .card.base import (
+from .user_key_auth import (
+    USER_KEY_DOMAIN_GENERAL,
+    USER_KEY_DOMAIN_MUSIG,
+    USER_KEY_DOMAIN_SIGN,
     user_key_general_preimage,
     user_key_sign_preimage,
-    USER_KEY_DOMAIN_GENERAL,
-    USER_KEY_DOMAIN_SIGN,
-    USER_KEY_DOMAIN_MUSIG,
 )
 from .connection import Connection
 from . import factory

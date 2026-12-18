@@ -34,39 +34,17 @@ from ..enums import (
     SlotIndex
 )
 from ..exceptions import InitializationException
+from .. import user_key_auth
+
+# Re-exported for ``from cryptnox_sdk_py.card.base import user_key_*``.
+USER_KEY_DOMAIN_GENERAL = user_key_auth.USER_KEY_DOMAIN_GENERAL
+USER_KEY_DOMAIN_SIGN = user_key_auth.USER_KEY_DOMAIN_SIGN
+USER_KEY_DOMAIN_MUSIG = user_key_auth.USER_KEY_DOMAIN_MUSIG
+user_key_general_preimage = user_key_auth.user_key_general_preimage
+user_key_sign_preimage = user_key_auth.user_key_sign_preimage
 
 User = collections.namedtuple("User", ["name", "email"])
 SignatureCheckResult = collections.namedtuple("SignatureCheckResult", ["message", "signature"])
-
-# rc.11 user-key auth domains: each CHECK USER KEY assertion is bound to one
-# purpose so it cannot be replayed as another. FIDO (slot 3) does not use them.
-USER_KEY_DOMAIN_GENERAL = b"Cryptnox/BasicG2/general-auth/v1"
-USER_KEY_DOMAIN_SIGN = b"Cryptnox/BasicG2/sign-auth/v1"
-USER_KEY_DOMAIN_MUSIG = b"Cryptnox/BasicG2/musig2-sign/v1"
-
-
-def user_key_general_preimage(nonce: bytes) -> bytes:
-    """
-    Bytes the external user key signs (ECDSA/RSA with SHA-256) for general-auth
-    (:func:`Base.user_key_challenge_response_open`).
-
-    :param bytes nonce: 32 bytes from :func:`Base.user_key_challenge_response_nonce`
-    """
-    return USER_KEY_DOMAIN_GENERAL + nonce
-
-
-def user_key_sign_preimage(nonce: bytes, message: bytes, musig2: bool = False) -> bytes:
-    """
-    Bytes the external user key signs (ECDSA/RSA with SHA-256) for sign-auth
-    (:func:`Base.user_key_signature_open`).
-
-    :param bytes nonce: fresh 32 bytes from :func:`Base.user_key_challenge_response_nonce`
-    :param bytes message: the hash that will be signed (the 32-byte MuSig2 message
-                          for ``musig2=True``)
-    :param bool musig2: authorize a MuSig2 partial sign instead of a normal sign
-    """
-    return (USER_KEY_DOMAIN_MUSIG if musig2 else USER_KEY_DOMAIN_SIGN) + nonce + message
-
 
 # Default pairing secret shared by all Basic cards out of the box.
 # This is a well-known value by design: it bootstraps the secure channel so the
@@ -862,13 +840,7 @@ class Base(metaclass=abc.ABCMeta):
         client_data_json: bytes,
         signature: bytes,
     ) -> bool:
-        """
-        FIDO slot-3 general-auth via a WebAuthn assertion (CHECK USER KEY P1=0x02).
-
-        Fetch a nonce first; the external authenticator's ``clientDataJSON.challenge`` must be
-        :func:`~cryptnox_sdk_py.fido_webauthn.fido_webauthn_challenge_b64url` with
-        :data:`~cryptnox_sdk_py.fido_webauthn.FIDO_GENERAL_AUTH_TX_HASH`.
-        """
+        """FIDO slot-3 general-auth (CHECK USER KEY P1=0x02) via a WebAuthn assertion."""
 
     @abc.abstractmethod
     def user_key_fido_signature_open(
@@ -879,13 +851,7 @@ class Base(metaclass=abc.ABCMeta):
         client_data_json: bytes,
         signature: bytes,
     ) -> bool:
-        """
-        FIDO slot-3 sign-auth via a WebAuthn assertion (CHECK USER KEY P1=0x00, P2=0x00).
-
-        The authenticator challenge must be
-        :func:`~cryptnox_sdk_py.fido_webauthn.fido_webauthn_challenge_b64url` bound to
-        ``tx_hash`` and a fresh nonce from :func:`user_key_challenge_response_nonce`.
-        """
+        """FIDO slot-3 sign-auth (CHECK USER KEY P1=0x00) via a WebAuthn assertion."""
 
     @property
     @abc.abstractmethod
