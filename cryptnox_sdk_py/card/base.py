@@ -49,6 +49,7 @@ user_key_sign_p2 = user_key_auth.user_key_sign_p2
 User = collections.namedtuple("User", ["name", "email"])
 SignatureCheckResult = collections.namedtuple("SignatureCheckResult", ["message", "signature"])
 
+
 # Default pairing secret shared by all Basic cards out of the box.
 # This is a well-known value by design: it bootstraps the secure channel so the
 # host can communicate with a brand-new card before any personalisation.
