@@ -597,10 +597,11 @@ class Basic(base.Base):
         return result
 
     def user_key_signature_open(self, slot: SlotIndex, message: bytes, signature: bytes,
-                                musig2: bool = False) -> bool:
+                                musig2: bool = False, key_type: KeyType = KeyType.K1) -> bool:
         data = bytes([slot.value]) + message + signature
         try:
-            result = self.connection.send_encrypted([0x80, 0xD6, 0x00, 0x01 if musig2 else 0x00], data)
+            result = self.connection.send_encrypted(
+                [0x80, 0xD6, 0x00, base.user_key_sign_p2(musig2, key_type)], data)
         except exceptions.GenericException as error:
             status = bytes(error.status[:2])  # status is the SW1/SW2 pair, not an int
             if status == b"\x6a\x80":

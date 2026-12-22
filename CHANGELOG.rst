@@ -21,6 +21,10 @@ Security
 Fixed
 ^^^^^^^
 
+- User-key sign-auth now signs the rc.12 curve-suffixed domains
+  ``Cryptnox/BasicG2/sign-auth-k1/v1`` (CHECK USER KEY P2=0) and
+  ``Cryptnox/BasicG2/sign-auth-r1/v1`` (P2=2). The previous ``sign-auth/v1``
+  preimage is rejected by the applet (CHECK USER KEY returns grant ``0x00``).
 - ``derive()`` now forwards ``key_type`` in the DERIVE KEY P1 instead of hardcoding ``0x08``.
   ``derive(KeyType.ED25519, ...)`` and ``derive(KeyType.R1, ...)`` previously derived the
   secp256k1 key and reported success.
