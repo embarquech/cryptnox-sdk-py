@@ -88,7 +88,7 @@ class Nft(basic_g1.Basic):
         raise NotImplementedError("")
 
     def user_key_signature_open(self, slot: SlotIndex, message: bytes, signature: bytes,
-                                musig2: bool = False) -> bool:
+                                musig2: bool = False, key_type: KeyType = KeyType.K1) -> bool:
         raise NotImplementedError("")
 
     def user_key_fido_challenge_response_open(
@@ -107,6 +107,7 @@ class Nft(basic_g1.Basic):
         authenticator_data: bytes,
         client_data_json: bytes,
         signature: bytes,
+        key_type: KeyType = KeyType.K1,
     ) -> bool:
         raise NotImplementedError("")
 

@@ -4,7 +4,7 @@ import pytest
 
 from cryptnox_sdk_py import exceptions
 from cryptnox_sdk_py.card.basic_g1 import Basic
-from cryptnox_sdk_py.enums import AuthType, SlotIndex
+from cryptnox_sdk_py.enums import AuthType, KeyType, SlotIndex
 from cryptnox_sdk_py.fido_webauthn import (
     FIDO_GENERAL_AUTH_TX_HASH,
     fido_rp_id_hash,
@@ -48,8 +48,9 @@ def test_rp_id_hash():
 def test_challenge_digest_and_b64url():
     digest = fido_webauthn_challenge_digest(NONCE, TX)
     assert digest == hashlib.sha256(NONCE + TX).digest()
-    assert fido_webauthn_challenge_b64url(NONCE, FIDO_GENERAL_AUTH_TX_HASH) == \
-        fido_webauthn_challenge_b64url(NONCE)
+    assert fido_webauthn_challenge_digest(NONCE) == hashlib.sha256(NONCE).digest()
+    assert fido_webauthn_challenge_b64url(NONCE) != \
+        fido_webauthn_challenge_b64url(NONCE, FIDO_GENERAL_AUTH_TX_HASH)
 
 
 def test_user_key_add_fido_frame():
@@ -72,6 +73,20 @@ def test_user_key_add_fido_frame():
     assert data[offset + 32:] == PUK.encode("ascii")
 
 
+def test_assertion_body_prefixes_lengths():
+    auth_data = b"\xaa" * 37
+    client_data = b'{"type":"webauthn.get"}'
+    sig = b"\xcc" * 70
+    body = fido_webauthn_assertion_body(auth_data, client_data, sig)
+    assert body[:2] == len(auth_data).to_bytes(2, "big")
+    assert body[2:2 + len(auth_data)] == auth_data
+    offset = 2 + len(auth_data)
+    assert body[offset:offset + 2] == len(client_data).to_bytes(2, "big")
+    offset += 2
+    assert body[offset:offset + len(client_data)] == client_data
+    assert body[offset + len(client_data):] == sig
+
+
 def test_fido_sign_auth_apdu():
     card = make_card()
     auth_data = b"\xaa" * 37
@@ -85,6 +100,20 @@ def test_fido_sign_auth_apdu():
     assert receive_long is True
     expected_tail = TX + fido_webauthn_assertion_body(auth_data, client_data, sig)
     assert data == bytes([SlotIndex.FIDO.value]) + expected_tail
+    # After slot + txHash, the applet reads adLen then authData.
+    assert data[1 + 32:1 + 32 + 2] == len(auth_data).to_bytes(2, "big")
+
+
+def test_fido_sign_auth_r1_uses_p2():
+    card = make_card()
+    auth_data = b"\xaa" * 37
+    client_data = b'{"type":"webauthn.get"}'
+    sig = b"\xcc" * 70
+    assert card.user_key_fido_signature_open(
+        SlotIndex.FIDO, TX, auth_data, client_data, sig, key_type=KeyType.R1
+    )
+    apdu, _, _ = card.connection.apdus[0]
+    assert apdu == [0x80, 0xD6, 0x00, 0x02]
 
 
 def test_fido_general_auth_apdu():

@@ -4,16 +4,18 @@ Helpers for BasicG2 rc.12+ slot-3 FIDO/WebAuthn user-key flows.
 
 The card stores ``SHA-256(rpId)`` at enrollment and expects a real WebAuthn
 assertion at CHECK USER KEY. The challenge inside ``clientDataJSON`` must be
-``base64url(SHA-256(nonce ‖ txHash))`` where ``nonce`` is the 32-byte value
-from ``user_key_challenge_response_nonce`` (single-use).
+``base64url(SHA-256(nonce))`` for general-auth, or
+``base64url(SHA-256(nonce ‖ txHash))`` for sign-auth, where ``nonce`` is the
+32-byte value from ``user_key_challenge_response_nonce`` (single-use).
 """
 from __future__ import annotations
 
 import base64
 import hashlib
-from typing import Union
+from typing import Optional, Union
 
-# txHash used for general-auth (P1=0x02) when no transaction is being authorized.
+# Kept for callers that still import the name. General-auth does not bind a
+# txHash: the applet expects SHA-256(nonce), not SHA-256(nonce ‖ 32 zero bytes).
 FIDO_GENERAL_AUTH_TX_HASH = bytes(32)
 
 
@@ -22,16 +24,18 @@ def fido_rp_id_hash(rp_id: str) -> bytes:
     return hashlib.sha256(rp_id.encode("utf-8")).digest()
 
 
-def fido_webauthn_challenge_digest(nonce: bytes, tx_hash: bytes = FIDO_GENERAL_AUTH_TX_HASH) -> bytes:
+def fido_webauthn_challenge_digest(nonce: bytes, tx_hash: Optional[bytes] = None) -> bytes:
     """
     Raw 32-byte digest bound into the WebAuthn ``challenge`` field.
 
     :param bytes nonce: 32 bytes from :func:`~cryptnox_sdk_py.card.base.Base.user_key_challenge_response_nonce`
-    :param bytes tx_hash: transaction hash for sign-auth, or
-                          :data:`FIDO_GENERAL_AUTH_TX_HASH` for general-auth
+    :param tx_hash: 32-byte transaction hash for sign-auth; omit for general-auth
+    :type tx_hash: bytes or None
     """
     if len(nonce) != 32:
         raise ValueError("nonce must be 32 bytes")
+    if tx_hash is None:
+        return hashlib.sha256(nonce).digest()
     if len(tx_hash) != 32:
         raise ValueError("tx_hash must be 32 bytes")
     return hashlib.sha256(nonce + tx_hash).digest()
@@ -42,7 +46,7 @@ def base64url_encode(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
 
-def fido_webauthn_challenge_b64url(nonce: bytes, tx_hash: bytes = FIDO_GENERAL_AUTH_TX_HASH) -> str:
+def fido_webauthn_challenge_b64url(nonce: bytes, tx_hash: Optional[bytes] = None) -> str:
     """Value for the ``challenge`` member of ``clientDataJSON``."""
     return base64url_encode(fido_webauthn_challenge_digest(nonce, tx_hash))
 
@@ -55,7 +59,8 @@ def fido_webauthn_assertion_body(
     """
     Assertion tail sent to the card after the slot (and optional tx hash) bytes.
 
-    Layout: ``authenticatorData ‖ clientDataJSON ‖ signature``
+    Layout: ``adLen(2 BE) ‖ authenticatorData ‖ cdLen(2 BE) ‖ clientDataJSON ‖ signature``.
+    The applet reads each length, then the raw DER signature (it parses DER itself).
     """
     if isinstance(client_data_json, str):
         client_data_json = client_data_json.encode("utf-8")
@@ -65,4 +70,8 @@ def fido_webauthn_assertion_body(
         raise ValueError("client_data_json is required")
     if not signature:
         raise ValueError("signature is required")
-    return authenticator_data + client_data_json + signature
+    if len(authenticator_data) > 0xFFFF or len(client_data_json) > 0xFFFF:
+        raise ValueError("authenticator_data and client_data_json must fit in 2-byte lengths")
+    return (len(authenticator_data).to_bytes(2, "big") + authenticator_data +
+            len(client_data_json).to_bytes(2, "big") + client_data_json +
+            signature)

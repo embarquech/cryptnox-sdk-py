@@ -9,7 +9,10 @@ from .user_key_auth import (
     USER_KEY_DOMAIN_GENERAL,
     USER_KEY_DOMAIN_MUSIG,
     USER_KEY_DOMAIN_SIGN,
+    USER_KEY_DOMAIN_SIGN_K1,
+    USER_KEY_DOMAIN_SIGN_R1,
     user_key_general_preimage,
+    user_key_sign_p2,
     user_key_sign_preimage,
 )
 from .connection import Connection
@@ -41,9 +44,12 @@ __all__ = [
     'SeedSource',
     'Origin',
     'user_key_general_preimage',
+    'user_key_sign_p2',
     'user_key_sign_preimage',
     'USER_KEY_DOMAIN_GENERAL',
     'USER_KEY_DOMAIN_SIGN',
+    'USER_KEY_DOMAIN_SIGN_K1',
+    'USER_KEY_DOMAIN_SIGN_R1',
     'USER_KEY_DOMAIN_MUSIG',
     'FIDO_GENERAL_AUTH_TX_HASH',
     'base64url_encode',

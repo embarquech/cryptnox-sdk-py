@@ -633,14 +633,15 @@ class Basic(base.Base):
         return result
 
     def user_key_signature_open(self, slot: SlotIndex, message: bytes, signature: bytes,
-                                musig2: bool = False) -> bool:
+                                musig2: bool = False, key_type: KeyType = KeyType.K1) -> bool:
         if slot == SlotIndex.FIDO:
             raise exceptions.DataValidationException(
                 "FIDO slot uses WebAuthn assertions; call user_key_fido_signature_open"
             )
         data = bytes([slot.value]) + message + signature
         try:
-            result = self.connection.send_encrypted([0x80, 0xD6, 0x00, 0x01 if musig2 else 0x00], data)
+            result = self.connection.send_encrypted(
+                [0x80, 0xD6, 0x00, base.user_key_sign_p2(musig2, key_type)], data)
         except exceptions.GenericException as error:
             if _status_matches(error.status, 0x6A80):
                 raise exceptions.DataValidationException("Invalid slot index")
@@ -697,13 +698,15 @@ class Basic(base.Base):
         authenticator_data: bytes,
         client_data_json: bytes,
         signature: bytes,
+        key_type: KeyType = KeyType.K1,
     ) -> bool:
         if len(tx_hash) != 32:
             raise exceptions.DataValidationException("tx_hash must be 32 bytes")
         tail = tx_hash + fido_webauthn_assertion_body(
             authenticator_data, client_data_json, signature
         )
-        return self._user_key_fido_webauthn_check(0x00, 0x00, slot, tail)
+        return self._user_key_fido_webauthn_check(
+            0x00, base.user_key_sign_p2(False, key_type), slot, tail)
 
     def generate_seed_wrapper(self, size: int = 2048) -> bytes:
         if size % 8 != 0:
