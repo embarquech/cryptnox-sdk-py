@@ -29,6 +29,11 @@ from ..enums import (
     SeedSource,
     SlotIndex
 )
+from ..fido_webauthn import fido_webauthn_assertion_body
+
+
+def _status_matches(status: bytes, sw: int) -> bool:
+    return len(status) >= 2 and status[0] == (sw >> 8) and status[1] == (sw & 0xFF)
 
 
 class Basic(base.Base):
@@ -87,7 +92,14 @@ class Basic(base.Base):
         # success either way.
         message = [0x80, 0xD1, int(key_type), 0x00]
         binary_path = path_to_bytes(path) if path else b""
-        self.connection.send_encrypted(message, binary_path)
+        try:
+            self.connection.send_encrypted(message, binary_path)
+        except exceptions.GenericException as error:
+            if _status_matches(error.status, 0x6A83):
+                raise exceptions.KeySelectionException(
+                    "This key type is not available on the card (no matching master key)"
+                ) from error
+            raise
 
     def dual_seed_public_key(self, pin: secure_pin.Pin = "") -> bytes:
         apdu = [0x80, 0xD0, 0x04, 0x00]
@@ -429,6 +441,12 @@ class Basic(base.Base):
             self.connection.send_encrypted([0x80, 0xFD, 0, 0], puk.encode("ascii"))
         except exceptions.PinException as error:
             raise exceptions.PukException(number_of_retries=error.number_of_retries) from error
+        except exceptions.GenericException as error:
+            if _status_matches(error.status, 0x6985):
+                raise exceptions.DataValidationException(
+                    "Reset is permanently disabled on this card"
+                ) from error
+            raise
 
         self.auth_type = base.AuthType.NO_AUTH
 
@@ -511,7 +529,7 @@ class Basic(base.Base):
         return int.from_bytes(result[position:], "big")
 
     def user_key_add(self, slot: SlotIndex, data_info: str, public_key: bytes, puk_code: str,
-                     cred_id: bytes = b"") -> None:
+                     cred_id: bytes = b"", *, rp_id_hash: bytes = b"") -> None:
         data_info_length = 64
         puk_code = self.valid_puk(puk_code)
         if len(data_info) > data_info_length:
@@ -523,21 +541,30 @@ class Basic(base.Base):
         if slot == SlotIndex.FIDO:
             if not cred_id:
                 raise exceptions.DataValidationException("Cred id is required")
+            if not 16 <= len(cred_id) <= 128:
+                raise exceptions.DataValidationException("Cred id must be between 16 and 128 bytes")
+            if len(rp_id_hash) != 32:
+                raise exceptions.DataValidationException("rp_id_hash must be 32 bytes for FIDO slot")
             data += bytes([len(cred_id)]) + cred_id
-        data += public_key + puk_code.encode("ascii")
+        elif rp_id_hash:
+            raise exceptions.DataValidationException("rp_id_hash is only used for the FIDO slot")
+        data += public_key
+        if slot == SlotIndex.FIDO:
+            data += rp_id_hash
+        data += puk_code.encode("ascii")
 
         try:
             self.connection.send_encrypted([0x80, 0xD5, 0x00, 0x00], data)
         except exceptions.PinException as error:
             raise exceptions.PukException(number_of_retries=error.number_of_retries) from error
         except exceptions.GenericException as error:
-            if error.status == 0x6A80:
-                raise exceptions.DataValidationException("Invalid slot index")
-            if error.status == 0x6984:
+            if _status_matches(error.status, 0x6A80):
+                raise exceptions.DataValidationException("Invalid slot index or FIDO enrollment data")
+            if _status_matches(error.status, 0x6984):
                 raise exceptions.DataValidationException("Invalid public key")
-            if error.status == 0x6986:
+            if _status_matches(error.status, 0x6986):
                 raise exceptions.DataValidationException("Slot not empty")
-            if error.status == 0x6700:
+            if _status_matches(error.status, 0x6700):
                 raise exceptions.DataValidationException("Invalid data length")
             raise
         self._data[3] = Basic._set_bit(self._data[3], slot - 1)
@@ -550,21 +577,24 @@ class Basic(base.Base):
         except exceptions.PinException as error:
             raise exceptions.PukException(number_of_retries=error.number_of_retries) from error
         except exceptions.GenericException as error:
-            if error.status == 0x6A80:
+            if _status_matches(error.status, 0x6A80):
                 raise exceptions.DataValidationException("Invalid slot index")
-            if error.status == 0x6700:
+            if _status_matches(error.status, 0x6700):
                 raise exceptions.DataValidationException("Invalid data length")
-            if error.status == 0x6986:
+            if _status_matches(error.status, 0x6986):
                 raise exceptions.DataValidationException("Slot empty")
             raise
 
         self._data[3] = Basic._clear_bit(self._data[3], slot - 1)
 
     def user_key_info(self, slot: SlotIndex) -> Tuple[str, str]:
+        receive_long = slot == SlotIndex.RSA
         try:
-            result = self.connection.send_encrypted([0x80, 0xFA, int(slot), 0x00], b"", True)
+            result = self.connection.send_encrypted(
+                [0x80, 0xFA, int(slot), 0x00], b"", receive_long
+            )
         except exceptions.GenericException as error:
-            if error.status == 0x6985:
+            if _status_matches(error.status, 0x6985):
                 raise exceptions.SecureChannelException("Command may need a secured channel")
             raise
 
@@ -579,13 +609,19 @@ class Basic(base.Base):
         return result
 
     def user_key_challenge_response_open(self, slot: SlotIndex, signature: bytes) -> bool:
+        if slot == SlotIndex.FIDO:
+            raise exceptions.DataValidationException(
+                "FIDO slot uses WebAuthn assertions; call user_key_fido_challenge_response_open"
+            )
         data = bytes([slot.value]) + signature
         try:
             result = self.connection.send_encrypted([0x80, 0xD6, 0x02, 0x00], data)
         except exceptions.GenericException as error:
-            if error.status == 0x6A80:
+            if _status_matches(error.status, 0x6A80):
                 raise exceptions.DataValidationException("Invalid slot index")
-            if error.status == 0x6985:
+            if _status_matches(error.status, 0x6A86):
+                raise exceptions.DataValidationException("Incorrect CHECK USER KEY parameters")
+            if _status_matches(error.status, 0x6985):
                 raise exceptions.DataValidationException("Nonce not found")
             raise
 
@@ -598,21 +634,79 @@ class Basic(base.Base):
 
     def user_key_signature_open(self, slot: SlotIndex, message: bytes, signature: bytes,
                                 musig2: bool = False, key_type: KeyType = KeyType.K1) -> bool:
+        if slot == SlotIndex.FIDO:
+            raise exceptions.DataValidationException(
+                "FIDO slot uses WebAuthn assertions; call user_key_fido_signature_open"
+            )
         data = bytes([slot.value]) + message + signature
         try:
             result = self.connection.send_encrypted(
                 [0x80, 0xD6, 0x00, base.user_key_sign_p2(musig2, key_type)], data)
         except exceptions.GenericException as error:
-            status = bytes(error.status[:2])  # status is the SW1/SW2 pair, not an int
-            if status == b"\x6a\x80":
+            if _status_matches(error.status, 0x6A80):
                 raise exceptions.DataValidationException("Invalid slot index")
-            if status == b"\x69\x85":
+            if _status_matches(error.status, 0x6A86):
+                raise exceptions.DataValidationException("Incorrect CHECK USER KEY parameters")
+            if _status_matches(error.status, 0x6985):
                 raise exceptions.DataValidationException(
                     "Nonce not found or wrong domain: fetch a fresh nonce and sign "
                     "user_key_sign_preimage(nonce, message)")
             raise
 
         return int.from_bytes(result, "big") == 0x01
+
+    def _user_key_fido_webauthn_check(self, p1: int, p2: int, slot: SlotIndex,
+                                      assertion_tail: bytes) -> bool:
+        if slot != SlotIndex.FIDO:
+            raise exceptions.DataValidationException("WebAuthn user-key flow is only for the FIDO slot")
+        data = bytes([slot.value]) + assertion_tail
+        try:
+            result = self.connection.send_encrypted(
+                [0x80, 0xD6, p1, p2], data, receive_long=True
+            )
+        except exceptions.GenericException as error:
+            if _status_matches(error.status, 0x6A80):
+                raise exceptions.DataValidationException("Invalid FIDO assertion data")
+            if _status_matches(error.status, 0x6A86):
+                raise exceptions.DataValidationException("Incorrect CHECK USER KEY parameters")
+            if _status_matches(error.status, 0x6985):
+                raise exceptions.DataValidationException(
+                    "Nonce not found or WebAuthn challenge mismatch; fetch a fresh nonce and "
+                    "build clientDataJSON with fido_webauthn_challenge_b64url"
+                )
+            raise
+
+        ok = int.from_bytes(result, "big") == 0x01
+        if ok and p1 == 0x02 and not self.open:
+            self.auth_type = base.AuthType.USER_KEY
+        return ok
+
+    def user_key_fido_challenge_response_open(
+        self,
+        slot: SlotIndex,
+        authenticator_data: bytes,
+        client_data_json: bytes,
+        signature: bytes,
+    ) -> bool:
+        tail = fido_webauthn_assertion_body(authenticator_data, client_data_json, signature)
+        return self._user_key_fido_webauthn_check(0x02, 0x00, slot, tail)
+
+    def user_key_fido_signature_open(
+        self,
+        slot: SlotIndex,
+        tx_hash: bytes,
+        authenticator_data: bytes,
+        client_data_json: bytes,
+        signature: bytes,
+        key_type: KeyType = KeyType.K1,
+    ) -> bool:
+        if len(tx_hash) != 32:
+            raise exceptions.DataValidationException("tx_hash must be 32 bytes")
+        tail = tx_hash + fido_webauthn_assertion_body(
+            authenticator_data, client_data_json, signature
+        )
+        return self._user_key_fido_webauthn_check(
+            0x00, base.user_key_sign_p2(False, key_type), slot, tail)
 
     def generate_seed_wrapper(self, size: int = 2048) -> bytes:
         if size % 8 != 0:
@@ -640,7 +734,12 @@ class Basic(base.Base):
         DATA = b""
 
         apdu_command = [CLA, INS, P1, P2]
-        response = self.connection.send_encrypted(apdu_command, DATA, True)
+        try:
+            response = self.connection.send_encrypted(apdu_command, DATA, True)
+        except exceptions.GenericException as error:
+            if _status_matches(error.status, 0x6985):
+                raise exceptions.SeedException("There is no key on the card") from error
+            raise
 
         return response
 
@@ -694,6 +793,12 @@ class Basic(base.Base):
                     result = self.connection.send_encrypted(signal, payload)
             else:
                 result = self.connection.send_encrypted(signal, payload)
+        except exceptions.GenericException as error:
+            if _status_matches(error.status, 0x6A83):
+                raise exceptions.KeySelectionException(
+                    "This key type is not available on the card (no matching master key)"
+                ) from error
+            raise
         finally:
             secure_pin.wipe(payload)
 
