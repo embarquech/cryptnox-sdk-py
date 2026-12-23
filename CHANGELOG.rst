@@ -2,7 +2,7 @@
 Changelog
 =========
 
-Unreleased
+Version 1.0.6 - 2026-12-23
 ------------------------------------------------------------------------------------------------
 
 Security
@@ -21,6 +21,12 @@ Security
 Fixed
 ^^^^^^^
 
+- The secure channel's initial encryption IV is gated on the applet generation again. 2.0.0+
+  keep ``Kenc[:16]`` as their IV; 1.6.x were never changed and still expect the fixed ``0x01``
+  IV, but the host derived ``Kenc[:16]`` for every card. Nothing protested: the MAC covers the
+  ciphertext and verifies either way, so the card accepted the command as authentic and then
+  decrypted its first block to garbage. On VERIFY PIN the PIN fits entirely in that block, so
+  the card read a wrong PIN and counted it against the retry limit.
 - User-key sign-auth now signs the rc.12 curve-suffixed domains
   ``Cryptnox/BasicG2/sign-auth-k1/v1`` (CHECK USER KEY P2=0) and
   ``Cryptnox/BasicG2/sign-auth-r1/v1`` (P2=2). The previous ``sign-auth/v1``
@@ -53,6 +59,8 @@ Added
 - ``tests/test_secure_pin.py`` — wipe-on-exit, wipe-on-error, validation and transport-layer
   coverage for the PIN handling. No card required.
 - ``tests/test_derive.py`` covering the DERIVE KEY P1 encoding
+- ``tests/test_channel_iv.py`` covering the initial-IV choice per applet generation, including
+  the fail-safe when the version has not been read
 
 CI
 ^^^
