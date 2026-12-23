@@ -99,12 +99,34 @@ class Connection(ContextDecorator):
         self._init_reader(index, remote)
 
     @property
+    def _applet_major(self) -> int:
+        """Major version of the applet on the card, read at SELECT.
+
+        0 when it has not been read, so every capability below reads as legacy.
+        That is the safe direction: handing 2.0 framing to a 1.6.x card is the
+        failure that does damage, not the other way round."""
+        version = self.applet_version or []
+        return version[0] if version else 0
+
+    @property
     def _uses_mac_counter(self) -> bool:
         """True when the card's applet folds the GAP-01 anti-replay counter into
-        the channel MAC. 2.0.0+ do, 1.6.x do not. Gated on the applet major
-        version (read at SELECT). Unknown version -> assume legacy (no counter)."""
-        version = self.applet_version or []
-        return len(version) > 0 and version[0] >= 2
+        the channel MAC. 2.0.0+ do, 1.6.x do not."""
+        return self._applet_major >= 2
+
+    @property
+    def _initial_iv(self) -> bytes:
+        """The channel's initial encryption IV, per applet generation.
+
+        2.0.0+ keep the first 16 bytes of Kenc as their IV, so the host must
+        derive the same. 1.6.x were never changed and still expect the fixed
+        0x01 IV. Getting this wrong is silent: the MAC covers the ciphertext
+        and passes either way, so the card authenticates the command and then
+        decrypts its first block to garbage -- on a VERIFY PIN that is a wrong
+        PIN the card counts against the retry limit."""
+        if self._applet_major >= 2:
+            return self._aes_key[:16]
+        return bytes([1] * 16)
 
     def _init_reader(self, index: int, remote: bool) -> None:
         retry = 0
@@ -399,12 +421,12 @@ class Connection(ContextDecorator):
             session_secrets = hashlib.sha512(secret).digest()
             self._aes_key = session_secrets[:32]
             self._mac_key = session_secrets[32:]
-            # Initial encryption IV = first 16 bytes of Kenc, matching the card
-            # (which keeps secret[0..16] of the derived key as its initial IV).
-            # Needed so the mutual-auth challenge decrypts correctly on-card and
-            # the SHA256(Kenc || challenge) proof matches; the rolling IV (= last
-            # MAC) takes over after the first command.
-            self._iv = self._aes_key[:16]
+            # Initial encryption IV, per applet generation (see _initial_iv).
+            # On 2.0.0+ this is Kenc[:16], which is what makes the mutual-auth
+            # challenge decrypt on-card and the SHA256(Kenc || challenge) proof
+            # match; the rolling IV (= last MAC) takes over after the first
+            # command. Must come after _aes_key is derived.
+            self._iv = self._initial_iv
             self._mac_iv = bytes([0] * 16)
             # GAP-01: fresh session -> anti-replay counter starts at 0; the first
             # wrapped command (mutual auth, below) bumps it to 1, in lockstep with
