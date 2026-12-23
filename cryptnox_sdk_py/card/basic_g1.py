@@ -623,13 +623,20 @@ class Basic(base.Base):
 
         return result
 
-    def user_key_signature_open(self, slot: SlotIndex, message: bytes, signature: bytes) -> bool:
+    def user_key_signature_open(self, slot: SlotIndex, message: bytes, signature: bytes,
+                                musig2: bool = False, key_type: KeyType = KeyType.K1) -> bool:
         data = bytes([slot.value]) + message + signature
         try:
-            result = self.connection.send_encrypted([0x80, 0xD6, 0x00, 0x00], data)
+            result = self.connection.send_encrypted(
+                [0x80, 0xD6, 0x00, base.user_key_sign_p2(musig2, key_type)], data)
         except exceptions.GenericException as error:
-            if error.status == 0x6A80:
+            status = bytes(error.status[:2])  # status is the SW1/SW2 pair, not an int
+            if status == b"\x6a\x80":
                 raise exceptions.DataValidationException("Invalid slot index")
+            if status == b"\x69\x85":
+                raise exceptions.DataValidationException(
+                    "Nonce not found or wrong domain: fetch a fresh nonce and sign "
+                    "user_key_sign_preimage(nonce, message)")
             raise
 
         return int.from_bytes(result, "big") == 0x01
