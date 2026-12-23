@@ -32,3 +32,20 @@ def test_unknown_version_falls_back_to_legacy():
     """Fail safe: an unread version must not hand a 1.6.x card a 2.0 IV."""
     for version in (None, []):
         assert _bare_connection(version)._initial_iv == bytes([1] * 16)
+
+
+def test_the_two_capabilities_are_read_separately():
+    """The IV and the MAC counter both flip at 2.0.0 today, but each asks the
+    version for its own reason: a later applet could change one alone."""
+    conn = _bare_connection([2, 0, 0])
+    assert conn._applet_major == 2
+    assert conn._uses_mac_counter is True
+
+    conn = _bare_connection([1, 6, 2])
+    assert conn._applet_major == 1
+    assert conn._uses_mac_counter is False
+
+
+def test_applet_major_is_zero_when_unread():
+    for version in (None, []):
+        assert _bare_connection(version)._applet_major == 0

@@ -83,12 +83,20 @@ class Connection(ContextDecorator):
         self._init_reader(index, remote)
 
     @property
+    def _applet_major(self) -> int:
+        """Major version of the applet on the card, read at SELECT.
+
+        0 when it has not been read, so every capability below reads as legacy.
+        That is the safe direction: handing 2.0 framing to a 1.6.x card is the
+        failure that does damage, not the other way round."""
+        version = self.applet_version or []
+        return version[0] if version else 0
+
+    @property
     def _uses_mac_counter(self) -> bool:
         """True when the card's applet folds the GAP-01 anti-replay counter into
-        the channel MAC. 2.0.0+ do, 1.6.x do not. Gated on the applet major
-        version (read at SELECT). Unknown version -> assume legacy (no counter)."""
-        version = self.applet_version or []
-        return len(version) > 0 and version[0] >= 2
+        the channel MAC. 2.0.0+ do, 1.6.x do not."""
+        return self._applet_major >= 2
 
     @property
     def _initial_iv(self) -> bytes:
@@ -100,7 +108,7 @@ class Connection(ContextDecorator):
         and passes either way, so the card authenticates the command and then
         decrypts its first block to garbage -- on a VERIFY PIN that is a wrong
         PIN the card counts against the retry limit."""
-        if self._uses_mac_counter:
+        if self._applet_major >= 2:
             return self._aes_key[:16]
         return bytes([1] * 16)
 
