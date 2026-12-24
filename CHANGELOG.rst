@@ -31,6 +31,15 @@ Fixed
   ``Cryptnox/BasicG2/sign-auth-k1/v1`` (CHECK USER KEY P2=0) and
   ``Cryptnox/BasicG2/sign-auth-r1/v1`` (P2=2). The previous ``sign-auth/v1``
   preimage is rejected by the applet (CHECK USER KEY returns grant ``0x00``).
+- ``send_encrypted`` no longer maps ``6A80``, ``6700`` and ``6985`` to a global
+  exception before the card method can interpret them. A ``6985`` on a flow
+  with no PIN was reported as *"PIN code wasn't authorized"*; the command
+  handler now decides (no seed, no nonce, secure channel required, …).
+- ``GenericException.status`` is two status bytes. Handlers that compared it
+  to an ``int`` (``error.status == 0x6A80``) never matched; they compare the
+  two bytes.
+- ``verify_pin`` re-raises an unhandled ``GenericException`` instead of
+  treating it as a successful PIN.
 - ``derive()`` now forwards ``key_type`` in the DERIVE KEY P1 instead of hardcoding ``0x08``.
   ``derive(KeyType.ED25519, ...)`` and ``derive(KeyType.R1, ...)`` previously derived the
   secp256k1 key and reported success.
@@ -61,6 +70,8 @@ Added
 - ``tests/test_derive.py`` covering the DERIVE KEY P1 encoding
 - ``tests/test_channel_iv.py`` covering the initial-IV choice per applet generation, including
   the fail-safe when the version has not been read
+- ``tests/test_status_words.py`` covering command-specific ``6A80`` / ``6700`` / ``6985``
+  handling in ``send_encrypted``
 
 CI
 ^^^
