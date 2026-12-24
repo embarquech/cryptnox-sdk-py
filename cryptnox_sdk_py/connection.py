@@ -250,11 +250,25 @@ class Connection(ContextDecorator):
         if self.debug:
             logger.debug("<-- received (SCP) : %s : %d bytes data", status.hex(), len(received))
 
-        self._check_response_code(status[0], status[1])
-        if status[0] != 0x90 or status[1] != 0x00:
-            raise exceptions.GenericException(status)
+        self._raise_for_encrypted_status(status)
 
         return received
+
+    # 6A80 / 6700 / 6985 mean different things per command (wrong data, wrong
+    # length, no PIN / no seed / no nonce / …). send_encrypted must not map
+    # them here — the card method's GenericException handler decides. send_apdu
+    # still uses the global table below; it has no command-specific handlers.
+    _COMMAND_SPECIFIC_STATUS = frozenset({
+        (0x6A, 0x80),
+        (0x67, 0x00),
+        (0x69, 0x85),
+    })
+
+    def _raise_for_encrypted_status(self, status: bytes) -> None:
+        if len(status) >= 2 and (status[0], status[1]) not in self._COMMAND_SPECIFIC_STATUS:
+            self._check_response_code(status[0], status[1])
+        if status[0] != 0x90 or status[1] != 0x00:
+            raise exceptions.GenericException(status)
 
     @staticmethod
     def _check_response_code(code1: int, code2: int) -> None:

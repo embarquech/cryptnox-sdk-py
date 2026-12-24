@@ -31,6 +31,14 @@ from ..enums import (
 )
 
 
+def _status_matches(status, sw: int) -> bool:
+    """True when GenericException.status (2-byte SW) equals ``sw`` like 0x6985."""
+    return (isinstance(status, (bytes, bytearray))
+            and len(status) >= 2
+            and status[0] == (sw >> 8)
+            and status[1] == (sw & 0xFF))
+
+
 class Basic(base.Base):
     """
     Class containing functionality for the Basic card family (all generations).
@@ -355,13 +363,13 @@ class Basic(base.Base):
                 data += encrypted_data
                 return _finish(data)
         except exceptions.GenericException as error:
-            if error.status[0] == 0x69 and error.status[1] == 0x85:
+            if _status_matches(error.status, 0x6985):
                 raise exceptions.SeedException("No seed/key loaded") from error
-            if error.status[0] == 0x63:
+            if isinstance(error.status, (bytes, bytearray)) and error.status[0] == 0x63:
                 raise exceptions.PinException("PIN is not correct") from error
-            if error.status[0] == 0x6A and error.status[1] == 0x80:
+            if _status_matches(error.status, 0x6A80):
                 raise exceptions.DataValidationException("Data length is not correct") from error
-            if error.status[0] == 0x69 and error.status[1] == 0x82:
+            if _status_matches(error.status, 0x6982):
                 raise exceptions.GenericException("Data input length is far too long") from error
             raise
 
@@ -482,14 +490,12 @@ class Basic(base.Base):
         except exceptions.PinException as error:
             raise exceptions.PukException(number_of_retries=error.number_of_retries) from error
         except exceptions.GenericException as error:
-            if error.status[0] == 0x6A and error.status[1] == 0x80:
-                raise exceptions.DataValidationException("Path length not multiple of 4")
-            if error.status[0] == 0x69:
-                if error.status[1] == 0x83:
-                    raise exceptions.DataValidationException("Path doesn't start with EIP1581 path")
-                if error.status[1] == 0x85:
-                    raise exceptions.DataValidationException("No seed or extended key")
-
+            if _status_matches(error.status, 0x6A80):
+                raise exceptions.DataValidationException("Path length not multiple of 4") from error
+            if _status_matches(error.status, 0x6983):
+                raise exceptions.DataValidationException("Path doesn't start with EIP1581 path") from error
+            if _status_matches(error.status, 0x6985):
+                raise exceptions.DataValidationException("No seed or extended key") from error
             raise
 
         self._data[1] |= Basic._PINLESS_FLAG
@@ -531,14 +537,14 @@ class Basic(base.Base):
         except exceptions.PinException as error:
             raise exceptions.PukException(number_of_retries=error.number_of_retries) from error
         except exceptions.GenericException as error:
-            if error.status == 0x6A80:
-                raise exceptions.DataValidationException("Invalid slot index")
-            if error.status == 0x6984:
-                raise exceptions.DataValidationException("Invalid public key")
-            if error.status == 0x6986:
-                raise exceptions.DataValidationException("Slot not empty")
-            if error.status == 0x6700:
-                raise exceptions.DataValidationException("Invalid data length")
+            if _status_matches(error.status, 0x6A80):
+                raise exceptions.DataValidationException("Invalid slot index") from error
+            if _status_matches(error.status, 0x6984):
+                raise exceptions.DataValidationException("Invalid public key") from error
+            if _status_matches(error.status, 0x6986):
+                raise exceptions.DataValidationException("Slot not empty") from error
+            if _status_matches(error.status, 0x6700):
+                raise exceptions.DataValidationException("Invalid data length") from error
             raise
         self._data[3] = Basic._set_bit(self._data[3], slot - 1)
 
@@ -550,12 +556,12 @@ class Basic(base.Base):
         except exceptions.PinException as error:
             raise exceptions.PukException(number_of_retries=error.number_of_retries) from error
         except exceptions.GenericException as error:
-            if error.status == 0x6A80:
-                raise exceptions.DataValidationException("Invalid slot index")
-            if error.status == 0x6700:
-                raise exceptions.DataValidationException("Invalid data length")
-            if error.status == 0x6986:
-                raise exceptions.DataValidationException("Slot empty")
+            if _status_matches(error.status, 0x6A80):
+                raise exceptions.DataValidationException("Invalid slot index") from error
+            if _status_matches(error.status, 0x6700):
+                raise exceptions.DataValidationException("Invalid data length") from error
+            if _status_matches(error.status, 0x6986):
+                raise exceptions.DataValidationException("Slot empty") from error
             raise
 
         self._data[3] = Basic._clear_bit(self._data[3], slot - 1)
@@ -564,8 +570,8 @@ class Basic(base.Base):
         try:
             result = self.connection.send_encrypted([0x80, 0xFA, int(slot), 0x00], b"", True)
         except exceptions.GenericException as error:
-            if error.status == 0x6985:
-                raise exceptions.SecureChannelException("Command may need a secured channel")
+            if _status_matches(error.status, 0x6985):
+                raise exceptions.SecureChannelException("Command may need a secured channel") from error
             raise
 
         return result[:64].decode("ascii"), result[64:].hex()
@@ -583,10 +589,10 @@ class Basic(base.Base):
         try:
             result = self.connection.send_encrypted([0x80, 0xD6, 0x02, 0x00], data)
         except exceptions.GenericException as error:
-            if error.status == 0x6A80:
-                raise exceptions.DataValidationException("Invalid slot index")
-            if error.status == 0x6985:
-                raise exceptions.DataValidationException("Nonce not found")
+            if _status_matches(error.status, 0x6A80):
+                raise exceptions.DataValidationException("Invalid slot index") from error
+            if _status_matches(error.status, 0x6985):
+                raise exceptions.DataValidationException("Nonce not found") from error
             raise
 
         result = int.from_bytes(result, "big") == 0x01
@@ -601,8 +607,8 @@ class Basic(base.Base):
         try:
             result = self.connection.send_encrypted([0x80, 0xD6, 0x00, 0x00], data)
         except exceptions.GenericException as error:
-            if error.status == 0x6A80:
-                raise exceptions.DataValidationException("Invalid slot index")
+            if _status_matches(error.status, 0x6A80):
+                raise exceptions.DataValidationException("Invalid slot index") from error
             raise
 
         return int.from_bytes(result, "big") == 0x01
@@ -750,10 +756,13 @@ class Basic(base.Base):
                                           "again.") from sc_error
             raise exceptions.PinBlockedException() from error
         except exceptions.GenericException as error:
-            if error.status == 0x6700:
-                raise exceptions.DataValidationException("Incorrect length")
-            if error.status == 0x6986:
-                raise exceptions.DataValidationException("PIN authentication disabled")
+            if _status_matches(error.status, 0x6700):
+                raise exceptions.DataValidationException("Incorrect length") from error
+            if _status_matches(error.status, 0x6986):
+                raise exceptions.DataValidationException("PIN authentication disabled") from error
+            if _status_matches(error.status, 0x6985):
+                raise exceptions.PinAuthenticationException("PIN code wasn't authorized") from error
+            raise
 
         if not self.open:
             self.auth_type = base.AuthType.PIN
@@ -769,8 +778,8 @@ class Basic(base.Base):
         try:
             result = self.connection.send_encrypted([0x80, 0xFA, 0x00, 0x00], b"")
         except exceptions.GenericException as error:
-            if error.status[0] == 0x69 and error.status[1] == 0x85:
-                raise exceptions.SecureChannelException("Command may need a secured channel")
+            if _status_matches(error.status, 0x6985):
+                raise exceptions.SecureChannelException("Command may need a secured channel") from error
             raise
 
         return result
