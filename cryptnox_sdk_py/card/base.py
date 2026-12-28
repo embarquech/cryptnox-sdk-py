@@ -846,6 +846,28 @@ class Base(metaclass=abc.ABCMeta):
         :raises DataValidationException: invalid input data
         """
 
+    @abc.abstractmethod
+    def user_key_fido_challenge_response_open(
+        self,
+        slot: SlotIndex,
+        authenticator_data: bytes,
+        client_data_json: bytes,
+        signature: bytes,
+    ) -> bool:
+        """FIDO slot-3 general-auth via a length-prefixed WebAuthn assertion."""
+
+    @abc.abstractmethod
+    def user_key_fido_signature_open(
+        self,
+        slot: SlotIndex,
+        tx_hash: bytes,
+        authenticator_data: bytes,
+        client_data_json: bytes,
+        signature: bytes,
+        key_type: KeyType = KeyType.K1,
+    ) -> bool:
+        """FIDO slot-3 sign-auth via a length-prefixed WebAuthn assertion."""
+
     @property
     @abc.abstractmethod
     def valid_key(self) -> bool:

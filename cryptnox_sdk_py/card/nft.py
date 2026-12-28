@@ -91,6 +91,26 @@ class Nft(basic_g1.Basic):
                                 musig2: bool = False, key_type: KeyType = KeyType.K1) -> bool:
         raise NotImplementedError("")
 
+    def user_key_fido_challenge_response_open(
+        self,
+        slot: SlotIndex,
+        authenticator_data: bytes,
+        client_data_json: bytes,
+        signature: bytes,
+    ) -> bool:
+        raise NotImplementedError("")
+
+    def user_key_fido_signature_open(
+        self,
+        slot: SlotIndex,
+        tx_hash: bytes,
+        authenticator_data: bytes,
+        client_data_json: bytes,
+        signature: bytes,
+        key_type: KeyType = KeyType.K1,
+    ) -> bool:
+        raise NotImplementedError("")
+
     def signature_check(self, nonce: bytes) -> base.SignatureCheckResult:
         message = [0x80, 0xF8, 0x01, 0x00]
 

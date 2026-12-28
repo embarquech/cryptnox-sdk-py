@@ -29,6 +29,7 @@ from ..enums import (
     SeedSource,
     SlotIndex
 )
+from ..fido_webauthn import fido_webauthn_assertion_body
 
 
 def _status_matches(status, sw: int) -> bool:
@@ -613,6 +614,10 @@ class Basic(base.Base):
         return result
 
     def user_key_challenge_response_open(self, slot: SlotIndex, signature: bytes) -> bool:
+        if slot == SlotIndex.FIDO:
+            raise exceptions.DataValidationException(
+                "FIDO slot uses WebAuthn assertions; call user_key_fido_challenge_response_open"
+            )
         data = bytes([slot.value]) + signature
         try:
             result = self.connection.send_encrypted([0x80, 0xD6, 0x02, 0x00], data)
@@ -632,6 +637,10 @@ class Basic(base.Base):
 
     def user_key_signature_open(self, slot: SlotIndex, message: bytes, signature: bytes,
                                 musig2: bool = False, key_type: KeyType = KeyType.K1) -> bool:
+        if slot == SlotIndex.FIDO:
+            raise exceptions.DataValidationException(
+                "FIDO slot uses WebAuthn assertions; call user_key_fido_signature_open"
+            )
         data = bytes([slot.value]) + message + signature
         try:
             result = self.connection.send_encrypted(
@@ -646,6 +655,58 @@ class Basic(base.Base):
             raise
 
         return int.from_bytes(result, "big") == 0x01
+
+    def _user_key_fido_webauthn_check(self, p1: int, p2: int, slot: SlotIndex,
+                                      assertion_tail: bytes) -> bool:
+        if slot != SlotIndex.FIDO:
+            raise exceptions.DataValidationException("WebAuthn user-key flow is only for the FIDO slot")
+        data = bytes([slot.value]) + assertion_tail
+        try:
+            # Assertions are variable-length and can exceed a short APDU.
+            result = self.connection.send_encrypted(
+                [0x80, 0xD6, p1, p2], data, receive_long=True
+            )
+        except exceptions.GenericException as error:
+            if _status_matches(error.status, 0x6A80):
+                raise exceptions.DataValidationException("Invalid FIDO assertion data") from error
+            if _status_matches(error.status, 0x6985):
+                raise exceptions.DataValidationException(
+                    "Nonce not found or WebAuthn challenge mismatch; fetch a fresh nonce and "
+                    "build clientDataJSON with fido_webauthn_challenge_b64url"
+                ) from error
+            raise
+
+        ok = int.from_bytes(result, "big") == 0x01
+        if ok and p1 == 0x02 and not self.open:
+            self.auth_type = base.AuthType.USER_KEY
+        return ok
+
+    def user_key_fido_challenge_response_open(
+        self,
+        slot: SlotIndex,
+        authenticator_data: bytes,
+        client_data_json: bytes,
+        signature: bytes,
+    ) -> bool:
+        tail = fido_webauthn_assertion_body(authenticator_data, client_data_json, signature)
+        return self._user_key_fido_webauthn_check(0x02, 0x00, slot, tail)
+
+    def user_key_fido_signature_open(
+        self,
+        slot: SlotIndex,
+        tx_hash: bytes,
+        authenticator_data: bytes,
+        client_data_json: bytes,
+        signature: bytes,
+        key_type: KeyType = KeyType.K1,
+    ) -> bool:
+        if len(tx_hash) != 32:
+            raise exceptions.DataValidationException("tx_hash must be 32 bytes")
+        tail = tx_hash + fido_webauthn_assertion_body(
+            authenticator_data, client_data_json, signature
+        )
+        return self._user_key_fido_webauthn_check(
+            0x00, base.user_key_sign_p2(False, key_type), slot, tail)
 
     def generate_seed_wrapper(self, size: int = 2048) -> bytes:
         if size % 8 != 0:
