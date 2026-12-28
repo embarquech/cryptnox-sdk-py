@@ -139,3 +139,11 @@ class SoftLock(CryptnoxException):
 
 class CardNotBlocked(CryptnoxException):
     """Trying to unlock unblocked card"""
+
+
+class AppletSecurityException(CryptnoxException):
+    """BasicG2 applet security event (status 0x6F01 / 0x6F02 on rc.11+)."""
+
+
+class WipeException(CryptnoxException):
+    """The card triggered a duress wipe (status 0x6F03 on rc.11+)."""

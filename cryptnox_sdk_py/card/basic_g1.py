@@ -33,10 +33,11 @@ from ..enums import (
 
 def _status_matches(status, sw: int) -> bool:
     """True when GenericException.status (2-byte SW) equals ``sw`` like 0x6985."""
-    return (isinstance(status, (bytes, bytearray))
-            and len(status) >= 2
-            and status[0] == (sw >> 8)
-            and status[1] == (sw & 0xFF))
+    try:
+        pair = bytes(status[:2])
+    except (TypeError, ValueError):
+        return False
+    return len(pair) == 2 and pair[0] == (sw >> 8) and pair[1] == (sw & 0xFF)
 
 
 class Basic(base.Base):
@@ -97,8 +98,11 @@ class Basic(base.Base):
         binary_path = path_to_bytes(path) if path else b""
         self.connection.send_encrypted(message, binary_path)
 
-    def dual_seed_public_key(self, pin: secure_pin.Pin = "") -> bytes:
-        apdu = [0x80, 0xD0, 0x04, 0x00]
+    def dual_seed_public_key(self, pin: secure_pin.Pin = "", restart: bool = False) -> bytes:
+        # P2 0xFF (applet 2.1.0+) forces a fresh ephemeral scalar; 0x00 re-sends the same key
+        if restart:
+            self._require_applet_version((2, 1, 0), "Dual seed restart")
+        apdu = [0x80, 0xD0, 0x04, 0xFF if restart else 0x00]
         if self.auth_type == base.AuthType.PIN:
             result = secure_pin.send_with_pin(self.connection, apdu, b"", pin)
         else:
@@ -109,13 +113,29 @@ class Basic(base.Base):
 
         return result
 
-    def dual_seed_load(self, data: bytes, pin: secure_pin.Pin = "") -> None:
-        apdu = [0x80, 0xD0, 0x05, 0x00]
-        opened = self.open
-        if self.auth_type == base.AuthType.PIN:
-            secure_pin.send_with_pin(self.connection, apdu, data, pin)
+    def dual_seed_load(self, data: bytes, pin: secure_pin.Pin = "", host_entropy: Optional[bytes] = None) -> None:
+        # P2 0x01 (applet 2.1.0+) prefixes 32 bytes of host entropy; both cards must get the same value
+        if host_entropy is not None:
+            self._require_applet_version((2, 1, 0), "Dual seed host entropy")
+            if len(host_entropy) != 32:
+                raise exceptions.DataValidationException("Host entropy has to be 32 bytes.")
+            apdu = [0x80, 0xD0, 0x05, 0x01]
+            data = bytes(host_entropy) + bytes(data)
         else:
-            self.connection.send_encrypted(apdu, data)
+            apdu = [0x80, 0xD0, 0x05, 0x00]
+        opened = self.open
+        try:
+            if self.auth_type == base.AuthType.PIN:
+                secure_pin.send_with_pin(self.connection, apdu, data, pin)
+            else:
+                self.connection.send_encrypted(apdu, data)
+        except exceptions.GenericException as error:
+            if error.status[0] == 0x69 and error.status[1] == 0x86:
+                raise exceptions.KeyAlreadyGenerated("The card already has a seed. If the previous dual seed "
+                                                     "response was lost, the card is seeded.") from error
+            raise
+
+        self._data[1] |= Basic._SEED_FLAG
 
         if not opened:
             self.auth_type = base.AuthType.PIN
@@ -190,6 +210,14 @@ class Basic(base.Base):
             version = ".".join(map(str, self.applet_version)) if self.applet_version else "unknown"
             raise exceptions.AppletVersionException(
                 f"Ed25519 (Solana) operations require applet v2.0 or later, "
+                f"but the card reports v{version}"
+            )
+
+    def _require_applet_version(self, minimum: Tuple[int, ...], feature: str) -> None:
+        if tuple(self.applet_version or ()) < minimum:
+            version = ".".join(map(str, self.applet_version)) if self.applet_version else "unknown"
+            raise exceptions.AppletVersionException(
+                f"{feature} requires applet v{'.'.join(map(str, minimum))} or later, "
                 f"but the card reports v{version}"
             )
 
@@ -602,13 +630,19 @@ class Basic(base.Base):
 
         return result
 
-    def user_key_signature_open(self, slot: SlotIndex, message: bytes, signature: bytes) -> bool:
+    def user_key_signature_open(self, slot: SlotIndex, message: bytes, signature: bytes,
+                                musig2: bool = False, key_type: KeyType = KeyType.K1) -> bool:
         data = bytes([slot.value]) + message + signature
         try:
-            result = self.connection.send_encrypted([0x80, 0xD6, 0x00, 0x00], data)
+            result = self.connection.send_encrypted(
+                [0x80, 0xD6, 0x00, base.user_key_sign_p2(musig2, key_type)], data)
         except exceptions.GenericException as error:
             if _status_matches(error.status, 0x6A80):
                 raise exceptions.DataValidationException("Invalid slot index") from error
+            if _status_matches(error.status, 0x6985):
+                raise exceptions.DataValidationException(
+                    "Nonce not found or wrong domain: fetch a fresh nonce and sign "
+                    "user_key_sign_preimage(nonce, message)") from error
             raise
 
         return int.from_bytes(result, "big") == 0x01

@@ -34,6 +34,22 @@ from .crypto_utils import aes_decrypt, aes_encrypt
 
 logger = logging.getLogger(__name__)
 
+# BasicG2 rc.11 — Java Card CryptoException reasons moved from 0x6F0x to 0x6F1x.
+_APPLET_CRYPTO_ERRORS_RC11 = {
+    0x11: "ILLEGAL_VALUE",
+    0x12: "UNINITIALIZED_KEY",
+    0x13: "NO_SUCH_ALGORITHM",
+    0x14: "INVALID_INIT",
+    0x15: "ILLEGAL_USE",
+}
+_LEGACY_APPLET_CRYPTO_ERRORS = {
+    0x01: "ILLEGAL_VALUE",
+    0x02: "UNINITIALIZED_KEY",
+    0x03: "NO_SUCH_ALGORITHM",
+    0x04: "INVALID_INIT",
+    0x05: "ILLEGAL_USE",
+}
+
 
 class Connection(ContextDecorator):
     """
@@ -242,7 +258,11 @@ class Connection(ContextDecorator):
 
         rep = bytes(rep_list)
 
-        data_decoded = self._decode(rep, mac_value)
+        try:
+            data_decoded = self._decode(rep, mac_value)
+        except exceptions.CryptnoxException:
+            self._clear_session_keys()
+            raise
 
         status = data_decoded[-2:]
         received = data_decoded[:-2]
@@ -253,6 +273,32 @@ class Connection(ContextDecorator):
         self._raise_for_encrypted_status(status)
 
         return received
+
+    def _uses_rc11_applet_6f_mapping(self) -> bool:
+        """Applet 2.0.0+ (rc.11+): 0x6F01–03 are security events; crypto uses 0x6F11–15."""
+        version = self.applet_version or []
+        return len(version) > 0 and version[0] >= 2
+
+    def _check_applet_6f_status(self, code2: int) -> None:
+        if self._uses_rc11_applet_6f_mapping():
+            if code2 == 0x01:
+                self._clear_session_keys()
+                raise exceptions.AppletSecurityException("TRNG health check failed")
+            if code2 == 0x02:
+                self._clear_session_keys()
+                raise exceptions.AppletSecurityException("ECDSA nonce reuse detected")
+            if code2 == 0x03:
+                self._clear_session_keys()
+                raise exceptions.WipeException("Duress wipe: the card erased itself")
+            if 0x11 <= code2 <= 0x15:
+                reason = _APPLET_CRYPTO_ERRORS_RC11[code2]
+                raise exceptions.DataValidationException(
+                    f"Card crypto error ({reason}, 6F{code2:02X})")
+            return
+        if 0x01 <= code2 <= 0x05:
+            reason = _LEGACY_APPLET_CRYPTO_ERRORS[code2]
+            raise exceptions.DataValidationException(
+                f"Card crypto error ({reason}, 6F{code2:02X})")
 
     # 6A80 / 6700 / 6985 mean different things per command (wrong data, wrong
     # length, no PIN / no seed / no nonce / …). send_encrypted must not map
@@ -270,8 +316,10 @@ class Connection(ContextDecorator):
         if status[0] != 0x90 or status[1] != 0x00:
             raise exceptions.GenericException(status)
 
-    @staticmethod
-    def _check_response_code(code1: int, code2: int) -> None:
+    def _check_response_code(self, code1: int, code2: int) -> None:
+        if code1 == 0x6F:
+            self._check_applet_6f_status(code2)
+
         if code1 == 0x69 and code2 == 0x82:
             raise exceptions.ConnectionException("Error in secure channel communication. "
                                                  "Check pairing_key.")

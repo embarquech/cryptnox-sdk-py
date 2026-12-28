@@ -59,12 +59,14 @@ def test_encrypted_path_still_maps_channel_wide_words():
 
 def test_plaintext_apdu_path_still_maps_those_words():
     """send_apdu has no command handler; the global table stays for it."""
+    conn = _bare_connection()
+    conn.applet_version = None
     with pytest.raises(exceptions.DataValidationException):
-        Connection._check_response_code(0x6A, 0x80)
+        conn._check_response_code(0x6A, 0x80)
     with pytest.raises(exceptions.DataValidationException):
-        Connection._check_response_code(0x67, 0x00)
+        conn._check_response_code(0x67, 0x00)
     with pytest.raises(exceptions.PinAuthenticationException):
-        Connection._check_response_code(0x69, 0x85)
+        conn._check_response_code(0x69, 0x85)
 
 
 def test_user_key_info_maps_6985_to_secure_channel():
