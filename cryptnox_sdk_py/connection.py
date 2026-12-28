@@ -13,6 +13,7 @@ from contextlib import ContextDecorator
 from time import time, sleep
 from typing import (
     List,
+    Optional,
     Tuple,
     Union
 )
@@ -48,6 +49,12 @@ class Connection(ContextDecorator):
     :var Card self.card: Information about the card.
     """
 
+    # Protected commands sent so far; a single-use user-key grant (applet
+    # 2.0.0+) lapses once this moves past the value it was granted at.
+    protected_commands: int = 0
+    # Read at SELECT; unknown until then, which keeps the legacy (1.6.x) channel.
+    applet_version: Optional[List[int]] = None
+
     def __init__(self, index: int = 0, debug: bool = False, conn: List = None, remote: bool = False):
         self.conn = conn[index] if conn and (len(conn) > index) else None
         self.debug: bool = debug
@@ -63,7 +70,47 @@ class Connection(ContextDecorator):
         self._iv: bytes = b""
         self._mac_iv: bytes = b""
         self._mac_key: bytes = b""
+        # GAP-01 anti-replay: per-session monotonic command counter, folded into
+        # every channel MAC (both directions) but never transmitted. A replayed
+        # command carries a stale counter -> the MAC no longer matches -> the card
+        # rejects it at the MAC (6982), before any decryption.
+        #
+        # Only 2.0.0+ applets fold the counter; 1.6.x applets do not. The applet
+        # version (read at SELECT, stored below) gates it so one SDK talks to both
+        # generations without breaking. See `_uses_mac_counter`.
+        self._mac_counter: int = 0
+        self.applet_version: Optional[List[int]] = None
         self._init_reader(index, remote)
+
+    @property
+    def _applet_major(self) -> int:
+        """Major version of the applet on the card, read at SELECT.
+
+        0 when it has not been read, so every capability below reads as legacy.
+        That is the safe direction: handing 2.0 framing to a 1.6.x card is the
+        failure that does damage, not the other way round."""
+        version = self.applet_version or []
+        return version[0] if version else 0
+
+    @property
+    def _uses_mac_counter(self) -> bool:
+        """True when the card's applet folds the GAP-01 anti-replay counter into
+        the channel MAC. 2.0.0+ do, 1.6.x do not."""
+        return self._applet_major >= 2
+
+    @property
+    def _initial_iv(self) -> bytes:
+        """The channel's initial encryption IV, per applet generation.
+
+        2.0.0+ keep the first 16 bytes of Kenc as their IV, so the host must
+        derive the same. 1.6.x were never changed and still expect the fixed
+        0x01 IV. Getting this wrong is silent: the MAC covers the ciphertext
+        and passes either way, so the card authenticates the command and then
+        decrypts its first block to garbage -- on a VERIFY PIN that is a wrong
+        PIN the card counts against the retry limit."""
+        if self._applet_major >= 2:
+            return self._aes_key[:16]
+        return bytes([1] * 16)
 
     def _init_reader(self, index: int, remote: bool) -> None:
         retry = 0
@@ -115,6 +162,7 @@ class Connection(ContextDecorator):
         self._mac_key = b"\x00" * mac_len
         self._iv = b"\x00" * 16
         self._mac_iv = b"\x00" * 16
+        self._mac_counter = 0
         # Mark session as closed so _open_secure_channel will re-negotiate.
         self._aes_key = b""
 
@@ -170,6 +218,19 @@ class Connection(ContextDecorator):
 
         self._open_secure_channel()
 
+        # GAP-01 (2.0.0+ applets only): bump the per-session anti-replay counter
+        # once per command. The SAME value authenticates this command and its
+        # response (used by both _encrypt and _decode below). Placed after
+        # _open_secure_channel so the nested mutual-auth send uses counter 1 and
+        # this command follows on. 1.6.x applets have no counter -> legacy MAC.
+        if self._uses_mac_counter:
+            self._mac_counter += 1
+
+        # Every command but MUTUALLY AUTHENTICATE and CHECK USER KEY consumes a
+        # user-key grant on 2.0.0+ applets, even one the card then rejects.
+        if apdu[1] not in (0x11, 0xD6):
+            self.protected_commands += 1
+
         if self.debug:
             # Log APDU header and data length only — the cleartext payload can
             # contain PINs, PUKs, seeds or pairing keys and must not be printed.
@@ -189,11 +250,25 @@ class Connection(ContextDecorator):
         if self.debug:
             logger.debug("<-- received (SCP) : %s : %d bytes data", status.hex(), len(received))
 
-        self._check_response_code(status[0], status[1])
-        if status[0] != 0x90 or status[1] != 0x00:
-            raise exceptions.GenericException(status)
+        self._raise_for_encrypted_status(status)
 
         return received
+
+    # 6A80 / 6700 / 6985 mean different things per command (wrong data, wrong
+    # length, no PIN / no seed / no nonce / …). send_encrypted must not map
+    # them here — the card method's GenericException handler decides. send_apdu
+    # still uses the global table below; it has no command-specific handlers.
+    _COMMAND_SPECIFIC_STATUS = frozenset({
+        (0x6A, 0x80),
+        (0x67, 0x00),
+        (0x69, 0x85),
+    })
+
+    def _raise_for_encrypted_status(self, status: bytes) -> None:
+        if len(status) >= 2 and (status[0], status[1]) not in self._COMMAND_SPECIFIC_STATUS:
+            self._check_response_code(status[0], status[1])
+        if status[0] != 0x90 or status[1] != 0x00:
+            raise exceptions.GenericException(status)
 
     @staticmethod
     def _check_response_code(code1: int, code2: int) -> None:
@@ -228,7 +303,14 @@ class Connection(ContextDecorator):
                             [0] * 13
         else:
             data_mac_list = [data_rec_length & 0xFF] + [0] * 15
-        mac_datar = bytes(data_mac_list) + rep_data
+        # GAP-01 (2.0.0+): same counter value as the command this answers (bound
+        # into the response MAC), so a replayed response also fails here. 1.6.x:
+        # legacy MAC.
+        if self._uses_mac_counter:
+            ctrblk = self._mac_counter.to_bytes(16, "big")
+            mac_datar = ctrblk + bytes(data_mac_list) + rep_data
+        else:
+            mac_datar = bytes(data_mac_list) + rep_data
         mac_valr = aes_encrypt(self._mac_key, self._mac_iv, mac_datar)[-16:]
         if mac_valr != rep_mac:
             raise exceptions.CryptnoxException("Error (SCP) : Bad MAC received")
@@ -259,7 +341,14 @@ class Connection(ContextDecorator):
         else:
             cmdh = apdu + [data_length]
             data_mac_list = cmdh + [0] * 11
-        mac_data = bytes(data_mac_list) + data_enc
+        # GAP-01 (2.0.0+): prepend the current command counter as a 16-byte
+        # big-endian block so a replayed command (stale counter) fails the MAC.
+        # Block-aligned. 1.6.x applets: legacy MAC (no counter block).
+        if self._uses_mac_counter:
+            ctrblk = self._mac_counter.to_bytes(16, "big")
+            mac_data = ctrblk + bytes(data_mac_list) + data_enc
+        else:
+            mac_data = bytes(data_mac_list) + data_enc
         mac_value = aes_encrypt(self._mac_key, self._mac_iv, mac_data)[-16:]
 
         data_apdu = mac_value + data_enc
@@ -289,7 +378,6 @@ class Connection(ContextDecorator):
         # next call to _open_secure_channel will start fresh.
         try:
             sess_salt = bytes(rep[:32])
-            self._iv = bytes([1] * 16)
 
             public_key = ec.EllipticCurvePublicKey.from_encoded_point(
                 self.algorithm(), bytes.fromhex(self.session_public_key))
@@ -299,7 +387,17 @@ class Connection(ContextDecorator):
             session_secrets = hashlib.sha512(secret).digest()
             self._aes_key = session_secrets[:32]
             self._mac_key = session_secrets[32:]
+            # Initial encryption IV, per applet generation (see _initial_iv).
+            # On 2.0.0+ this is Kenc[:16], which is what makes the mutual-auth
+            # challenge decrypt on-card and the SHA256(Kenc || challenge) proof
+            # match; the rolling IV (= last MAC) takes over after the first
+            # command. Must come after _aes_key is derived.
+            self._iv = self._initial_iv
             self._mac_iv = bytes([0] * 16)
+            # GAP-01: fresh session -> anti-replay counter starts at 0; the first
+            # wrapped command (mutual auth, below) bumps it to 1, in lockstep with
+            # the card.
+            self._mac_counter = 0
 
             data = secrets.token_bytes(nbytes=32)
             cmd = [0x80, 0x11, 0, 0]
@@ -307,6 +405,14 @@ class Connection(ContextDecorator):
 
             if len(resp) != 32:
                 raise exceptions.CryptnoxException("Bad data during secure channel testing")
+            # Mutual-auth proof (2.0.0+): the card returns SHA256(Kenc || challenge),
+            # bound to the challenge we just sent, proving it holds the session
+            # encryption key. 1.6.x returns raw random -> skip for those.
+            ver = self.applet_version or []
+            if len(ver) > 0 and ver[0] >= 2 \
+                    and hashlib.sha256(self._aes_key + data).digest() != resp:
+                raise exceptions.CryptnoxException(
+                    "Mutual auth failed: bad SHA256(Kenc || challenge)")
         except Exception:
             # Key derivation or channel test failed — clear partial keys so
             # the session is not left in a half-open state.
