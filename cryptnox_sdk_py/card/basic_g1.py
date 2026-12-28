@@ -19,7 +19,8 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from . import base
 from .custom_bits import CustomBits
 from .user_data import UserData
-from .. import exceptions, musig2
+from .. import exceptions
+from .. import musig2 as musig2_agg
 from .. import secure_pin
 from ..binary_utils import path_to_bytes, binary_to_list
 from ..cryptos import encode_pubkey
@@ -506,15 +507,15 @@ class Basic(base.Base):
         if tweak is None and is_xonly:
             raise exceptions.DataValidationException("is_xonly requires a tweak")
 
-        keys = musig2.sort_keys(pubkeys)
-        ctx = musig2.key_agg_context(keys)
+        keys = musig2_agg.sort_keys(pubkeys)
+        ctx = musig2_agg.key_agg_context(keys)
         if tweak is not None:
-            ctx = musig2.apply_tweak(ctx, tweak, is_xonly)
+            ctx = musig2_agg.apply_tweak(ctx, tweak, is_xonly)
         try:
             for key in keys:
                 self.connection.send_encrypted(
                     [0x00, Basic._INS_MUSIG2_SIGN, Basic._MUSIG2_P1_LOAD_COSIGNER, 0x00], key)
-            data = agg_r1 + agg_r2 + musig2.card_aggregate_key(ctx) + msg
+            data = agg_r1 + agg_r2 + musig2_agg.card_aggregate_key(ctx) + msg
             return bytes(self.connection.send_encrypted(
                 [0x00, Basic._INS_MUSIG2_SIGN, Basic._MUSIG2_P1_PARTIAL_SIGN, 0x00], data))
         except exceptions.GenericException as error:
