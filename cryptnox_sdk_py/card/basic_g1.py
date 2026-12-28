@@ -473,31 +473,58 @@ class Basic(base.Base):
             raise exceptions.DataException(f"Unexpected MuSig2 nonce response length: {len(response)}")
         return bytes(response[:33]), bytes(response[33:66])
 
-    def musig2_partial_sign(self, pubkeys, agg_r1: bytes, agg_r2: bytes, msg: bytes) -> bytes:
+    def musig2_partial_sign(self, pubkeys, agg_r1: bytes, agg_r2: bytes, msg: bytes,
+                            tweak: Optional[bytes] = None, is_xonly: bool = False) -> bytes:
         """
         Load every signer's key into the card and produce its MuSig2 partial signature.
+
+        Keys are loaded in :func:`~cryptnox_sdk_py.musig2.sort_keys` order because
+        the applet hashes them in arrival order and does not sort on-card. This
+        card's own key must be among those loaded; otherwise the applet returns
+        6985 (precondition failed).
+
+        The applet is tweak-agnostic and hard-codes ``gacc = 1``. Pass a 32-byte
+        ``tweak`` (and ``is_xonly=True`` for Taproot) so the host applies
+        BIP-327 ``ApplyTweak`` and sends the tweaked key with ``gacc`` encoded
+        in the compression prefix. Omit ``tweak`` for plain MuSig2.
 
         :param pubkeys: All signers' public keys (this card's included), any order
         :param bytes agg_r1: Aggregate R1 from :func:`cryptnox_sdk_py.musig2.nonce_agg`
         :param bytes agg_r2: Aggregate R2 from :func:`cryptnox_sdk_py.musig2.nonce_agg`
         :param bytes msg: 32-byte message to sign
+        :param tweak: optional 32-byte BIP-327 tweak
+        :param is_xonly: True when ``tweak`` is an X-only (Taproot) tweak
         :return: 32-byte partial signature
         :raises AppletVersionException: The applet is older than 2.0
-        :raises DataValidationException: Bad message or nonce length
+        :raises DataValidationException: Bad message, nonce length, tweak, or 6985
         """
         self._check_musig2_applet()
         if len(msg) != 32:
             raise exceptions.DataValidationException("The MuSig2 message must be 32 bytes")
         if len(agg_r1) != 65 or len(agg_r2) != 65:
             raise exceptions.DataValidationException("Aggregate nonces must be 65-byte uncompressed points")
+        if tweak is None and is_xonly:
+            raise exceptions.DataValidationException("is_xonly requires a tweak")
 
         keys = musig2.sort_keys(pubkeys)
-        for key in keys:
-            self.connection.send_encrypted(
-                [0x00, Basic._INS_MUSIG2_SIGN, Basic._MUSIG2_P1_LOAD_COSIGNER, 0x00], key)
-        data = agg_r1 + agg_r2 + musig2.key_agg(keys) + msg
-        return bytes(self.connection.send_encrypted(
-            [0x00, Basic._INS_MUSIG2_SIGN, Basic._MUSIG2_P1_PARTIAL_SIGN, 0x00], data))
+        ctx = musig2.key_agg_context(keys)
+        if tweak is not None:
+            ctx = musig2.apply_tweak(ctx, tweak, is_xonly)
+        try:
+            for key in keys:
+                self.connection.send_encrypted(
+                    [0x00, Basic._INS_MUSIG2_SIGN, Basic._MUSIG2_P1_LOAD_COSIGNER, 0x00], key)
+            data = agg_r1 + agg_r2 + musig2.card_aggregate_key(ctx) + msg
+            return bytes(self.connection.send_encrypted(
+                [0x00, Basic._INS_MUSIG2_SIGN, Basic._MUSIG2_P1_PARTIAL_SIGN, 0x00], data))
+        except exceptions.GenericException as error:
+            status = error.status
+            if (isinstance(status, (bytes, bytearray)) and len(status) >= 2
+                    and status[0] == 0x69 and status[1] == 0x85) or status == 0x6985:
+                raise exceptions.DataValidationException(
+                    "MuSig2 precondition failed (6985): no seed, wrong protocol state, "
+                    "or this card's key was not among the loaded cosigners") from error
+            raise
 
     def _check_musig2_applet(self) -> None:
         if not self.applet_version or self.applet_version[0] < 2:

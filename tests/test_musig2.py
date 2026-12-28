@@ -125,3 +125,60 @@ def test_partial_sign_rejects_bad_message():
     with pytest.raises(exceptions.DataValidationException):
         card.musig2_partial_sign([PK1, PK2], b"\x04" * 65, b"\x04" * 65, b"short")
     assert card.connection.sent == []
+
+
+def test_apply_tweak_plain_adds_t_times_g():
+    ctx = musig2.key_agg_context([PK1, PK2])
+    tweak = musig2.tagged_hash("test-tweak", AGG_PK)
+    tweaked = musig2.apply_tweak(ctx, tweak, is_xonly=False)
+    expected = musig2._compressed(
+        musig2._add(ctx.point, musig2._mul(musig2.G, int.from_bytes(tweak, "big"))))
+    assert tweaked.pubkey == expected
+    assert tweaked.gacc == 1
+    assert tweaked.tacc == int.from_bytes(tweak, "big") % musig2.N
+    assert musig2.card_aggregate_key(tweaked) == tweaked.pubkey
+
+
+def test_xonly_tweak_encodes_gacc_in_card_prefix():
+    ctx = musig2.key_agg_context([PK1, PK2])
+    tweak = musig2.tagged_hash("TapTweak", ctx.xonly_pubkey)
+    tweaked = musig2.apply_tweak(ctx, tweak, is_xonly=True)
+    card_key = musig2.card_aggregate_key(tweaked)
+    # Internal-key parity decides gacc; Q.x is the same with either prefix.
+    if musig2.has_even_y(ctx.pubkey):
+        assert tweaked.gacc == 1
+        assert card_key == tweaked.pubkey
+    else:
+        assert tweaked.gacc == musig2.N - 1
+        assert card_key == musig2.negate_compressed(tweaked.pubkey)
+    assert card_key[1:] == tweaked.xonly_pubkey
+
+
+def test_partial_sign_sends_tweaked_card_key():
+    card = make_card(responses=[b"", b"", PARTIALS[0]])
+    agg_r1, agg_r2 = musig2.nonce_agg(NONCES)
+    ctx = musig2.key_agg_context([PK1, PK2])
+    tweak = musig2.tagged_hash("TapTweak", ctx.xonly_pubkey)
+    tweaked = musig2.apply_tweak(ctx, tweak, is_xonly=True)
+    assert card.musig2_partial_sign(
+        [PK1, PK2], agg_r1, agg_r2, MSG, tweak=tweak, is_xonly=True) == PARTIALS[0]
+    sign_data = card.connection.sent[-1][1]
+    assert sign_data[130:163] == musig2.card_aggregate_key(tweaked)
+    assert sign_data[130:163] != AGG_PK
+
+
+def test_aggregate_signature_adds_tweak_term():
+    agg_r1, agg_r2 = musig2.nonce_agg(NONCES)
+    ctx = musig2.key_agg_context([PK1, PK2])
+    assert musig2.aggregate_signature(PARTIALS, agg_r1, agg_r2, ctx, MSG) == SIG
+
+    tweak = musig2.tagged_hash("TapTweak", ctx.xonly_pubkey)
+    tweaked = musig2.apply_tweak(ctx, tweak, is_xonly=True)
+    nonce_x = musig2.effective_nonce_x(agg_r1, agg_r2, tweaked.xonly_pubkey, MSG)
+    challenge = musig2.tagged_hash(
+        "BIP0340/challenge", nonce_x + tweaked.xonly_pubkey + MSG)
+    e = int.from_bytes(challenge, "big") % musig2.N
+    g = 1 if musig2.has_even_y(tweaked.pubkey) else musig2.N - 1
+    s_agg = sum(int.from_bytes(part, "big") for part in PARTIALS) % musig2.N
+    expected = nonce_x + ((s_agg + e * g * tweaked.tacc) % musig2.N).to_bytes(32, "big")
+    assert musig2.aggregate_signature(PARTIALS, agg_r1, agg_r2, tweaked, MSG) == expected
