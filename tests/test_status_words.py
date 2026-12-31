@@ -81,6 +81,14 @@ def test_user_key_challenge_maps_6985_to_nonce_missing():
         card.user_key_challenge_response_open(SlotIndex.EC256R1, b"\x00" * 64)
 
 
+def test_check_user_key_maps_6a80_to_malformed_data():
+    card = make_card(b"\x6a\x80")
+    with pytest.raises(exceptions.DataValidationException, match="Malformed user-key data"):
+        card.user_key_challenge_response_open(SlotIndex.EC256R1, b"\x00" * 64)
+    with pytest.raises(exceptions.DataValidationException, match="Malformed user-key data"):
+        card.user_key_signature_open(SlotIndex.EC256R1, b"\x00" * 32, b"\x00" * 64)
+
+
 def test_user_key_add_maps_6a80_to_invalid_slot():
     card = make_card(b"\x6a\x80")
     with pytest.raises(exceptions.DataValidationException, match="Invalid slot index"):

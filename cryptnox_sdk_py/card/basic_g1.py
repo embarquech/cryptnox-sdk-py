@@ -622,8 +622,9 @@ class Basic(base.Base):
         try:
             result = self.connection.send_encrypted([0x80, 0xD6, 0x02, 0x00], data)
         except exceptions.GenericException as error:
+            # 6A80 is the applet's generic malformed-data status, not specific to the slot byte
             if _status_matches(error.status, 0x6A80):
-                raise exceptions.DataValidationException("Invalid slot index") from error
+                raise exceptions.DataValidationException("Malformed user-key data") from error
             if _status_matches(error.status, 0x6985):
                 raise exceptions.DataValidationException("Nonce not found") from error
             raise
@@ -646,8 +647,9 @@ class Basic(base.Base):
             result = self.connection.send_encrypted(
                 [0x80, 0xD6, 0x00, base.user_key_sign_p2(musig2, key_type)], data)
         except exceptions.GenericException as error:
+            # 6A80 is the applet's generic malformed-data status, not specific to the slot byte
             if _status_matches(error.status, 0x6A80):
-                raise exceptions.DataValidationException("Invalid slot index") from error
+                raise exceptions.DataValidationException("Malformed user-key data") from error
             if _status_matches(error.status, 0x6985):
                 raise exceptions.DataValidationException(
                     "Nonce not found or wrong domain: fetch a fresh nonce and sign "
