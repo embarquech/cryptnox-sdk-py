@@ -578,7 +578,7 @@ class Basic(base.Base):
             raise exceptions.PukException(number_of_retries=error.number_of_retries) from error
         except exceptions.GenericException as error:
             if _status_matches(error.status, 0x6A80):
-                raise exceptions.DataValidationException("Invalid slot index") from error
+                raise exceptions.DataValidationException("Malformed user-key data") from error
             if _status_matches(error.status, 0x6984):
                 raise exceptions.DataValidationException("Invalid public key") from error
             if _status_matches(error.status, 0x6986):
@@ -597,7 +597,7 @@ class Basic(base.Base):
             raise exceptions.PukException(number_of_retries=error.number_of_retries) from error
         except exceptions.GenericException as error:
             if _status_matches(error.status, 0x6A80):
-                raise exceptions.DataValidationException("Invalid slot index") from error
+                raise exceptions.DataValidationException("Malformed user-key data") from error
             if _status_matches(error.status, 0x6700):
                 raise exceptions.DataValidationException("Invalid data length") from error
             if _status_matches(error.status, 0x6986):

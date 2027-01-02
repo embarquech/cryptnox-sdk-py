@@ -89,10 +89,12 @@ def test_check_user_key_maps_6a80_to_malformed_data():
         card.user_key_signature_open(SlotIndex.EC256R1, b"\x00" * 32, b"\x00" * 64)
 
 
-def test_user_key_add_maps_6a80_to_invalid_slot():
+def test_user_key_add_and_delete_map_6a80_to_malformed_data():
     card = make_card(b"\x6a\x80")
-    with pytest.raises(exceptions.DataValidationException, match="Invalid slot index"):
+    with pytest.raises(exceptions.DataValidationException, match="Malformed user-key data"):
         card.user_key_add(SlotIndex.EC256R1, "info", b"\x04" + b"\x00" * 64, "123456789012")
+    with pytest.raises(exceptions.DataValidationException, match="Malformed user-key data"):
+        card.user_key_delete(SlotIndex.EC256R1, "123456789012")
 
 
 def test_verify_pin_maps_6700_and_does_not_open_on_other_errors():
