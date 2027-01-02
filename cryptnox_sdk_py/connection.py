@@ -242,8 +242,11 @@ class Connection(ContextDecorator):
         if self._uses_mac_counter:
             self._mac_counter += 1
 
-        # Every command but MUTUALLY AUTHENTICATE and CHECK USER KEY consumes a
-        # user-key grant on 2.0.0+ applets, even one the card then rejects.
+        # On 2.0.0+ applets a command consumes the user-key grant, even one the card
+        # then rejects. Besides MUTUALLY AUTHENTICATE and CHECK USER KEY, the applet also
+        # lets through OPEN SECURE CHANNEL, GET MANUFACTURER CERT, GET CARD CERT, READ CERT
+        # on a public slot and CONFIRM DUALGEN status. Those are counted here as consuming
+        # it: the safe direction, at worst the user authenticates once more.
         if apdu[1] not in (0x11, 0xD6):
             self.protected_commands += 1
 

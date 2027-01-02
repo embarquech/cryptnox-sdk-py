@@ -740,7 +740,7 @@ class Base(metaclass=abc.ABCMeta):
 
     @abc.abstractmethod
     def user_key_add(self, slot: SlotIndex, data_info: str, public_key: bytes, puk_code: str,
-                     cred_id: bytes = b"") -> None:
+                     cred_id: bytes = b"", *, rp_id_hash: bytes = b"") -> None:
         """
         Add user public key into the card for user authentication
 
@@ -753,6 +753,7 @@ class Base(metaclass=abc.ABCMeta):
         :param str puk_code: PUK code of the card
         :param cred_id: Cred id. Used for FIDO2 authentication
         :type cred_id: bytes, optional
+        :param bytes rp_id_hash: ``fido_rp_id_hash(rp.id)``, required for FIDO on applet 2.0+ only
 
         :raises DataValidationException: Invalid input data
         """
@@ -845,6 +846,28 @@ class Base(metaclass=abc.ABCMeta):
 
         :raises DataValidationException: invalid input data
         """
+
+    @abc.abstractmethod
+    def user_key_fido_challenge_response_open(
+        self,
+        slot: SlotIndex,
+        authenticator_data: bytes,
+        client_data_json: bytes,
+        signature: bytes,
+    ) -> bool:
+        """FIDO slot-3 general-auth via a length-prefixed WebAuthn assertion."""
+
+    @abc.abstractmethod
+    def user_key_fido_signature_open(
+        self,
+        slot: SlotIndex,
+        tx_hash: bytes,
+        authenticator_data: bytes,
+        client_data_json: bytes,
+        signature: bytes,
+        key_type: KeyType = KeyType.K1,
+    ) -> bool:
+        """FIDO slot-3 sign-auth via a length-prefixed WebAuthn assertion."""
 
     @property
     @abc.abstractmethod

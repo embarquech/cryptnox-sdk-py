@@ -9,6 +9,13 @@ from .connection import Connection
 from . import factory
 from . import enums, exceptions
 from .enums import SlotIndex, Derivation, KeyType, AuthType, SeedSource, Origin
+from .fido_webauthn import (
+    base64url_encode,
+    fido_rp_id_hash,
+    fido_webauthn_assertion_body,
+    fido_webauthn_challenge_b64url,
+    fido_webauthn_challenge_digest,
+)
 
 __version__ = "1.0.6"
 
@@ -24,5 +31,10 @@ __all__ = [
     'KeyType',
     'AuthType',
     'SeedSource',
-    'Origin'
+    'Origin',
+    'base64url_encode',
+    'fido_rp_id_hash',
+    'fido_webauthn_assertion_body',
+    'fido_webauthn_challenge_b64url',
+    'fido_webauthn_challenge_digest',
 ]
