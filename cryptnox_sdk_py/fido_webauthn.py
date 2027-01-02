@@ -7,6 +7,14 @@ signature. The card re-hashes ``clientDataJSON`` itself and requires the
 ``challenge`` field to equal ``base64url(SHA-256(nonce))`` for general-auth,
 or ``base64url(SHA-256(nonce ‖ txHash))`` for sign-auth, where ``nonce`` is
 the 32-byte value from ``user_key_challenge_response_nonce`` (single-use).
+
+On applet 2.0+ the card also stores ``SHA-256(rp.id)`` at enrollment: pass
+:func:`fido_rp_id_hash` to ``user_key_add`` as ``rp_id_hash``.
+
+Windows: opening the system security-key prompt between fetching the nonce and
+sending the assertion makes the card drop the nonce (6985) when the reader is
+open in shared mode, which is how this SDK opens it. Hold the card exclusively
+(``SCardReconnect`` with ``SCARD_SHARE_EXCLUSIVE``) while the prompt is open.
 """
 from __future__ import annotations
 

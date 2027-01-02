@@ -69,7 +69,7 @@ class Nft(basic_g1.Basic):
         raise NotImplementedError("Card doesn't have this functionality")
 
     def user_key_add(self, slot: SlotIndex, data_info: str, public_key: bytes, puk_code: str,
-                     cred_id: bytes = b"") -> None:
+                     cred_id: bytes = b"", *, rp_id_hash: bytes = b"") -> None:
         raise NotImplementedError("Card doesn't have this functionality")
 
     def user_key_delete(self, slot: SlotIndex, puk_code: str) -> None:

@@ -67,11 +67,39 @@ def test_enrollment_still_uses_one_byte_cred_id_length():
     card = make_card()
     cred = b"\x11" * 16
     pub = b"\x04" + b"\x33" * 64
-    card.user_key_add(SlotIndex.FIDO, "desc", pub, "123456789012", cred_id=cred)
+    rp_hash = fido_rp_id_hash("example.com")
+    card.user_key_add(SlotIndex.FIDO, "desc", pub, "123456789012", cred_id=cred, rp_id_hash=rp_hash)
     _, data, _ = card.connection.apdus[0]
     offset = 1 + 64
     assert data[offset] == len(cred)
-    assert data[offset + 1:offset + 1 + len(cred)] == cred
+    assert data[offset + 1:] == cred + pub + rp_hash + b"123456789012"
+
+
+@pytest.mark.parametrize("slot, version, kwargs", [
+    (SlotIndex.FIDO, [2, 0, 0], {"cred_id": b"\x11" * 16}),
+    (SlotIndex.FIDO, [2, 0, 0], {"cred_id": b"\x11" * 16, "rp_id_hash": b"\x22" * 31}),
+    (SlotIndex.FIDO, [2, 0, 0], {"cred_id": b"\x11" * 256, "rp_id_hash": b"\x22" * 32}),
+    (SlotIndex.FIDO, [1, 6, 1], {"cred_id": b"\x11" * 16, "rp_id_hash": b"\x22" * 32}),
+    (SlotIndex.EC256R1, [2, 0, 0], {"rp_id_hash": b"\x22" * 32}),
+])
+def test_enrollment_rejects_bad_input_before_sending(slot, version, kwargs):
+    card = make_card()
+    card.applet_version = version
+    with pytest.raises(exceptions.DataValidationException):
+        card.user_key_add(slot, "desc", b"\x04" + b"\x33" * 64, "123456789012", **kwargs)
+    assert card.connection.apdus == []
+
+
+def test_enrollment_frame_unchanged_without_rp_id_hash():
+    pub = b"\x04" + b"\x33" * 64
+    card = make_card()
+    card.user_key_add(SlotIndex.EC256R1, "desc", pub, "123456789012")
+    assert card.connection.apdus[0][1][65:] == pub + b"123456789012"
+
+    card = make_card()
+    card.applet_version = [1, 6, 1]
+    card.user_key_add(SlotIndex.FIDO, "desc", pub, "123456789012", cred_id=b"\x11" * 16)
+    assert card.connection.apdus[0][1][65:] == b"\x10" + b"\x11" * 16 + pub + b"123456789012"
 
 
 def test_fido_general_auth_apdu_is_length_prefixed():

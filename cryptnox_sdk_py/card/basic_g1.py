@@ -546,7 +546,7 @@ class Basic(base.Base):
         return int.from_bytes(result[position:], "big")
 
     def user_key_add(self, slot: SlotIndex, data_info: str, public_key: bytes, puk_code: str,
-                     cred_id: bytes = b"") -> None:
+                     cred_id: bytes = b"", *, rp_id_hash: bytes = b"") -> None:
         data_info_length = 64
         puk_code = self.valid_puk(puk_code)
         if len(data_info) > data_info_length:
@@ -554,12 +554,23 @@ class Basic(base.Base):
 
         data_info += "\0" * (data_info_length - len(data_info))
 
+        # Applet 2.0+ binds the FIDO slot to one relying party; older applets have no such field
+        needs_rp_id_hash = (slot == SlotIndex.FIDO and bool(self.applet_version)
+                            and self.applet_version[0] >= 2)
+        if needs_rp_id_hash and len(rp_id_hash) != 32:
+            raise exceptions.DataValidationException("rp_id_hash must be 32 bytes for the FIDO slot")
+        if rp_id_hash and not needs_rp_id_hash:
+            raise exceptions.DataValidationException(
+                "rp_id_hash is only used for the FIDO slot on applet 2.0 or later")
+
         data = bytes([slot]) + data_info.encode("ascii")
         if slot == SlotIndex.FIDO:
             if not cred_id:
                 raise exceptions.DataValidationException("Cred id is required")
+            if len(cred_id) > 0xFF:
+                raise exceptions.DataValidationException("Cred id can't be longer than 255 bytes")
             data += bytes([len(cred_id)]) + cred_id
-        data += public_key + puk_code.encode("ascii")
+        data += public_key + rp_id_hash + puk_code.encode("ascii")
 
         try:
             self.connection.send_encrypted([0x80, 0xD5, 0x00, 0x00], data)
@@ -673,8 +684,9 @@ class Basic(base.Base):
                 raise exceptions.DataValidationException("Invalid FIDO assertion data") from error
             if _status_matches(error.status, 0x6985):
                 raise exceptions.DataValidationException(
-                    "Nonce not found or WebAuthn challenge mismatch; fetch a fresh nonce and "
-                    "build clientDataJSON with fido_webauthn_challenge_b64url"
+                    "Nonce not found: it was already used, or the card was accessed in between "
+                    "(the Windows security-key prompt does this unless the card is held "
+                    "exclusively). Fetch a fresh nonce and try again"
                 ) from error
             raise
 
