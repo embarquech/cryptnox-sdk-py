@@ -182,3 +182,21 @@ def test_aggregate_signature_adds_tweak_term():
     s_agg = sum(int.from_bytes(part, "big") for part in PARTIALS) % musig2.N
     expected = nonce_x + ((s_agg + e * g * tweaked.tacc) % musig2.N).to_bytes(32, "big")
     assert musig2.aggregate_signature(PARTIALS, agg_r1, agg_r2, tweaked, MSG) == expected
+
+
+def test_partial_sign_sends_pin_with_the_sign_command_only():
+    card = make_card(responses=[b"", b"", PARTIALS[0]])
+    agg_r1, agg_r2 = musig2.nonce_agg(NONCES)
+    assert card.musig2_partial_sign([PK1, PK2], agg_r1, agg_r2, MSG, pin="1234") == PARTIALS[0]
+    (_, key1), (_, key2), (apdu, data) = card.connection.sent
+    assert [key1, key2] == sorted([PK1, PK2])
+    assert apdu == [0x00, 0xC8, 0x02, 0x00]
+    assert data == agg_r1 + agg_r2 + AGG_PK + MSG + b"1234" + bytes(5)
+
+
+def test_partial_sign_rejects_bad_pin_before_sending():
+    card = make_card()
+    agg_r1, agg_r2 = musig2.nonce_agg(NONCES)
+    with pytest.raises(exceptions.DataValidationException):
+        card.musig2_partial_sign([PK1, PK2], agg_r1, agg_r2, MSG, pin="12a4")
+    assert card.connection.sent == []

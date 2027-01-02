@@ -475,7 +475,8 @@ class Basic(base.Base):
         return bytes(response[:33]), bytes(response[33:66])
 
     def musig2_partial_sign(self, pubkeys, agg_r1: bytes, agg_r2: bytes, msg: bytes,
-                            tweak: Optional[bytes] = None, is_xonly: bool = False) -> bytes:
+                            tweak: Optional[bytes] = None, is_xonly: bool = False,
+                            pin: secure_pin.Pin = "") -> bytes:
         """
         Load every signer's key into the card and produce its MuSig2 partial signature.
 
@@ -495,6 +496,9 @@ class Basic(base.Base):
         :param bytes msg: 32-byte message to sign
         :param tweak: optional 32-byte BIP-327 tweak
         :param is_xonly: True when ``tweak`` is an X-only (Taproot) tweak
+        :param pin: PIN code of the card. The applet doesn't accept an earlier
+            :meth:`verify_pin` for a partial sign, so the PIN is sent with it. Leave empty
+            when a user key approved ``msg`` for MuSig2 instead
         :return: 32-byte partial signature
         :raises AppletVersionException: The applet is older than 2.0
         :raises DataValidationException: Bad message, nonce length, tweak, or 6985
@@ -506,6 +510,8 @@ class Basic(base.Base):
             raise exceptions.DataValidationException("Aggregate nonces must be 65-byte uncompressed points")
         if tweak is None and is_xonly:
             raise exceptions.DataValidationException("is_xonly requires a tweak")
+        if pin:
+            secure_pin.validate(pin)  # before any key is loaded
 
         keys = musig2_agg.sort_keys(pubkeys)
         ctx = musig2_agg.key_agg_context(keys)
@@ -516,8 +522,10 @@ class Basic(base.Base):
                 self.connection.send_encrypted(
                     [0x00, Basic._INS_MUSIG2_SIGN, Basic._MUSIG2_P1_LOAD_COSIGNER, 0x00], key)
             data = agg_r1 + agg_r2 + musig2_agg.card_aggregate_key(ctx) + msg
-            return bytes(self.connection.send_encrypted(
-                [0x00, Basic._INS_MUSIG2_SIGN, Basic._MUSIG2_P1_PARTIAL_SIGN, 0x00], data))
+            apdu = [0x00, Basic._INS_MUSIG2_SIGN, Basic._MUSIG2_P1_PARTIAL_SIGN, 0x00]
+            if pin:
+                return bytes(secure_pin.send_with_pin(self.connection, apdu, data, pin))
+            return bytes(self.connection.send_encrypted(apdu, data))
         except exceptions.GenericException as error:
             status = error.status
             if (isinstance(status, (bytes, bytearray)) and len(status) >= 2
